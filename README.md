@@ -1,6 +1,7 @@
-# 经典街机水果老虎机
+# 童年水果机(经典街机复刻)
 
-Three.js + TypeScript + Vite 实现的网页端竖屏街机水果机。界面用程序化 CanvasTexture 和 Three.js 几何体绘制，不依赖外部图片素材。
+纯 DOM + SVG + Web Audio 实现的经典 24 格跑马灯水果机,按参考截图 1:1 复刻:
+紫色机台、LED 七段数码管记分屏、外圈 24 格跑灯、三色 BAR、送灯树、比倍猜数,全部图标为手绘 SVG,音效为 Web Audio 实时合成,无外部素材依赖。
 
 ## 运行
 
@@ -9,79 +10,57 @@ npm install
 npm run dev
 ```
 
-打开：
-
-```text
-http://127.0.0.1:5173
-```
+打开 `http://127.0.0.1:5173`。
 
 ## 玩法
 
-- 初始金币：0。
-- `投币`：每投 1 币增加 10 分。
-- 点击底部赔率栏图标下注，每点一次增加 1 分，长按可连续加注。
-- 下注会立刻从金币扣除；`退币` 会退回当前未开始的下注。
-- 中奖后奖金先进入顶部 `获奖`，不会立刻进入金币。
-- 有 `获奖` 时按 `开始` 会先把获奖转入金币；入账后再下注，金币才会减少。
-- 没有待领取获奖时，`开始`：外圈跑灯旋转并逐渐减速。
-- 如果当前没有手动下注，但上一局有下注，直接按 `开始` 会自动复押上一局。
-- `比倍`：中奖后可尝试翻倍，失败则彩金归零。
-- `音0`-`音4`：循环调节音量，`音0` 为静音，`音4` 为最大音量。
+- 初始 500 分;点右上角 **CREDIT** 按钮上分 +100。
+- 点底部 8 个押注格加注(长按连加),赔率:BAR×120 / 7×40 / 星×30 / 瓜×20 / 铃×20 / 芒果×15 / 橙×10 / 苹果×5。
+- **GO** 开始:外圈跑灯减速后停在一格,押中即按"押注 × 赔率 × 格子倍数"得奖。
+- 带 **x3** 的格子三倍赔付;三色 BAR 格分别是 ×25 / ×50 / ×120。
+- **树(送灯)**:免费再开 2~5 次。
+- **ALL +1**:所有符号各加注 1;左箭头退注,右箭头复押上一局;不押注直接 GO 会自动复押。
+- 中奖后奖金进 **WIN**:再按 **GO** 落袋(播放怀旧铃声),或按 **1~6 / 8~13** 比倍——开出数字猜中翻倍,开 **7** 通吃。
 
-押中停留图标后，奖金 = 该图标下注金额 × 倍率。高倍率图标概率更低。
+### 特殊玩法(随机触发)
 
-特殊模式包括 `大三元`、`大四喜`、`开火车`，各自有更高倍率和不同中奖音效。
+- **大三元**:三色 BAR 依次开出,全部结算。
+- **大满贯**:八个符号轮流开一遍(取各自最高倍格)。
+- **开火车**:汽笛响起,灯连跑连开 8~14 格。
 
-## 修改赔率
+### 键盘
 
-编辑 [src/game/config.ts](src/game/config.ts) 中的 `SYMBOLS`：
+空格 = GO,`1`~`8` = 押注,`A` = 全押+1,`C` = 退注,`R` = 复押,`←` = 押 1~6,`→` = 押 8~13。
 
-```ts
-{ type: "bar", label: "BAR", pay: 120, weight: 2 }
-```
+## 换上你自己的怀旧歌
 
-`pay` 是倍率。
+内置铃声是三段**原创**的怀旧风格和弦铃声旋律(受版权限制,不能内置真实歌曲的旋律)。想听自己的歌:
 
-## 修改概率
+1. 把 MP3 命名为 `ring1.mp3`、`ring2.mp3`、`ring3.mp3`(可只放一首);
+2. 放进 `public/music/` 文件夹;
+3. 刷新页面,每轮结算落袋时随机播放其中一首(约 12 秒后淡出)。
 
-同样编辑 `SYMBOLS` 里的 `weight`。权重越大越容易出现，权重越小越稀有。
+## 换中央屏幕图片
 
-## 调试强制开奖结果
+把喜欢的图片命名为 `center.jpg` 放进 `public/`,会自动覆盖默认的 SVG 夜景画。
 
-编辑 [src/game/config.ts](src/game/config.ts)：
+## 调赔率 / 概率
 
-```ts
-export const DEBUG_FORCE_SYMBOL = "bar";
-```
+编辑 [src/config.ts](src/config.ts):
 
-恢复随机：
+- `CELLS` 里每格的 `weight` 是落点权重(越大越容易停),`odds`/`mult` 是赔付;
+- `SPECIAL_CHANCE` 是大满贯 / 大三元 / 开火车的触发概率;
+- `INITIAL_CREDIT` 初始分数。
 
-```ts
-export const DEBUG_FORCE_SYMBOL = null;
-```
-
-## 替换音效
-
-音效集中在 [src/game/AudioManager.ts](src/game/AudioManager.ts)。当前使用 Web Audio API 的 oscillator、gain、filter 和 noise buffer 合成 90 年代街机电子音。
-
-## 主要结构
+## 结构
 
 ```text
 src/
-  main.ts
-  game/
-    Game.ts
-    SceneManager.ts
-    SlotBoard.ts
-    ReelLightTrack.ts
-    BetManager.ts
-    PayTable.ts
-    AudioManager.ts
-    EffectsManager.ts
-    UIManager.ts
-    config.ts
-    types.ts
-    TextureFactory.ts
-  assets/
-  styles.css
+  main.ts      UI 搭建 + 交互接线 + 自适应缩放
+  game.ts      游戏状态机(跑灯、结算、特殊玩法、比倍)
+  config.ts    24 格布局、赔率、权重、概率
+  icons.ts     全套手绘 SVG 图标
+  sevenseg.ts  七段数码管 LED 渲染器
+  audio.ts     Web Audio 音效 + 原创怀旧铃声(支持外挂 MP3)
+  styles.css   机台视觉
 ```

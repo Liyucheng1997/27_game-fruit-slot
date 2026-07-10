@@ -1,0 +1,414 @@
+import {
+  BETS,
+  CELLS,
+  INITIAL_CREDIT,
+  MAX_BET_PER_SYMBOL,
+  ODDS,
+  SPECIAL_CHANCE,
+  TREE_BONUS_SPINS,
+  type SymbolId,
+} from "./config";
+import type { AudioEngine } from "./audio";
+
+export type Phase = "idle" | "spinning" | "settle" | "gamble" | "special";
+
+export interface GameEvents {
+  onLight(index: number, trail: number[]): void;
+  onCellWin(index: number): void;
+  onCredit(v: number): void;
+  onWin(v: number): void;
+  onBets(bets: Record<SymbolId, number>): void;
+  onCenter(v: string): void; // 中间 00 显示
+  onMessage(text: string, big?: boolean): void;
+  onPhase(phase: Phase): void;
+}
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+function weightedPick(): number {
+  const total = CELLS.reduce((s, c) => s + c.weight, 0);
+  let r = Math.random() * total;
+  for (let i = 0; i < CELLS.length; i++) {
+    r -= CELLS[i].weight;
+    if (r <= 0) return i;
+  }
+  return CELLS.length - 1;
+}
+
+export class Game {
+  credit = INITIAL_CREDIT;
+  win = 0;
+  bets: Record<SymbolId, number> = Object.fromEntries(BETS.map((b) => [b.id, 0])) as Record<
+    SymbolId,
+    number
+  >;
+  lastBets: Record<SymbolId, number> | null = null;
+  phase: Phase = "idle";
+  lightIndex = 0;
+
+  constructor(
+    private audio: AudioEngine,
+    private ev: GameEvents,
+  ) {}
+
+  private setPhase(p: Phase) {
+    this.phase = p;
+    this.ev.onPhase(p);
+  }
+
+  private totalBet(): number {
+    return Object.values(this.bets).reduce((a, b) => a + b, 0);
+  }
+
+  // ── 押注 ──
+
+  addBet(id: SymbolId, amount = 1): boolean {
+    if (this.phase !== "idle" && this.phase !== "settle") return false;
+    if (this.credit < amount) {
+      this.audio.deny();
+      this.ev.onMessage("分数不足,点 CREDIT 上分");
+      return false;
+    }
+    if (this.bets[id] + amount > MAX_BET_PER_SYMBOL) {
+      this.audio.deny();
+      return false;
+    }
+    // 有未领奖先自动落袋
+    this.collectWin(false);
+    this.bets[id] += amount;
+    this.credit -= amount;
+    this.audio.bet();
+    this.ev.onBets(this.bets);
+    this.ev.onCredit(this.credit);
+    return true;
+  }
+
+  allPlusOne() {
+    if (this.phase !== "idle" && this.phase !== "settle") return;
+    const need = BETS.length;
+    if (this.credit < need) {
+      this.audio.deny();
+      this.ev.onMessage("分数不足,点 CREDIT 上分");
+      return;
+    }
+    this.collectWin(false);
+    for (const b of BETS) {
+      if (this.bets[b.id] < MAX_BET_PER_SYMBOL) {
+        this.bets[b.id] += 1;
+        this.credit -= 1;
+      }
+    }
+    this.audio.allBet();
+    this.ev.onBets(this.bets);
+    this.ev.onCredit(this.credit);
+  }
+
+  clearBets() {
+    if (this.phase !== "idle" && this.phase !== "settle") return;
+    const refund = this.totalBet();
+    if (refund === 0) return;
+    this.credit += refund;
+    for (const b of BETS) this.bets[b.id] = 0;
+    this.audio.bet();
+    this.ev.onBets(this.bets);
+    this.ev.onCredit(this.credit);
+  }
+
+  rebet() {
+    if ((this.phase !== "idle" && this.phase !== "settle") || !this.lastBets) return;
+    const need = Object.values(this.lastBets).reduce((a, b) => a + b, 0);
+    if (this.totalBet() > 0 || need === 0) return;
+    if (this.credit < need) {
+      this.audio.deny();
+      return;
+    }
+    this.collectWin(false);
+    this.bets = { ...this.lastBets };
+    this.credit -= need;
+    this.audio.allBet();
+    this.ev.onBets(this.bets);
+    this.ev.onCredit(this.credit);
+  }
+
+  addCredit(v: number) {
+    this.credit += v;
+    this.audio.coin();
+    this.ev.onCredit(this.credit);
+    this.ev.onMessage(`上分 +${v}`);
+  }
+
+  /** WIN 落袋进 CREDIT */
+  collectWin(playRing = true): number {
+    if (this.win <= 0) return 0;
+    const amount = this.win;
+    this.win = 0;
+    this.credit += amount;
+    this.ev.onWin(0);
+    this.ev.onCredit(this.credit);
+    if (playRing) {
+      this.audio.playRingtone();
+      this.ev.onMessage(`落袋 +${amount}`);
+    }
+    if (this.phase === "settle" || this.phase === "gamble") this.setPhase("idle");
+    return amount;
+  }
+
+  // ── 开奖主流程 ──
+
+  async go() {
+    if (this.phase === "settle" || this.phase === "gamble") {
+      // 有奖未领:GO = 领奖 + 铃声
+      this.collectWin(true);
+      return;
+    }
+    if (this.phase !== "idle") return;
+    if (this.totalBet() === 0) {
+      // 自动复押上一局
+      if (this.lastBets && Object.values(this.lastBets).some((v) => v > 0)) {
+        this.rebet();
+      }
+      if (this.totalBet() === 0) {
+        this.audio.deny();
+        this.ev.onMessage("先押注再开始");
+        return;
+      }
+    }
+
+    this.audio.stopRingtone();
+    this.lastBets = { ...this.bets };
+    this.setPhase("spinning");
+
+    // 特殊玩法判定
+    const roll = Math.random();
+    if (roll < SPECIAL_CHANCE.grandSlam) {
+      await this.runGrandSlam();
+    } else if (roll < SPECIAL_CHANCE.grandSlam + SPECIAL_CHANCE.bigThree) {
+      await this.runBigThree();
+    } else if (
+      roll <
+      SPECIAL_CHANCE.grandSlam + SPECIAL_CHANCE.bigThree + SPECIAL_CHANCE.train
+    ) {
+      await this.runTrain();
+    } else {
+      const target = weightedPick();
+      await this.spinTo(target, 3);
+      await this.settleCell(target);
+      // 送灯:落在树上
+      if (CELLS[target].sym === "tree") {
+        await this.runTreeBonus();
+      }
+    }
+
+    this.finishRound();
+  }
+
+  private finishRound() {
+    for (const b of BETS) this.bets[b.id] = 0;
+    this.ev.onBets(this.bets);
+    if (this.win > 0) {
+      this.setPhase("settle");
+      this.ev.onMessage("GO 领奖 / 1~6 · 8~13 比倍");
+    } else {
+      this.setPhase("idle");
+      this.ev.onMessage("");
+    }
+  }
+
+  /** 跑灯到目标格:laps 圈 + 缓动减速 */
+  private async spinTo(target: number, laps: number) {
+    const n = CELLS.length;
+    const from = this.lightIndex;
+    const distance = laps * n + ((target - from + n) % n);
+    const minD = 42;
+    const maxD = 360;
+    for (let step = 1; step <= distance; step++) {
+      this.lightIndex = (from + step) % n;
+      const progress = step / distance;
+      // 前 70% 匀速,后 30% 三次方减速
+      const ease = progress < 0.7 ? 0 : Math.pow((progress - 0.7) / 0.3, 3);
+      const delay = minD + (maxD - minD) * ease;
+      this.ev.onLight(this.lightIndex, this.trail());
+      this.audio.tick();
+      await sleep(delay);
+    }
+    this.audio.land();
+  }
+
+  /** 快速跑到目标(特殊玩法用) */
+  private async dashTo(target: number, extraLap = 0) {
+    const n = CELLS.length;
+    const from = this.lightIndex;
+    const distance = extraLap * n + ((target - from + n) % n) || n;
+    for (let step = 1; step <= distance; step++) {
+      this.lightIndex = (from + step) % n;
+      this.ev.onLight(this.lightIndex, this.trail());
+      this.audio.tick();
+      await sleep(55);
+    }
+    this.audio.land();
+  }
+
+  private trail(): number[] {
+    const n = CELLS.length;
+    return [1, 2, 3].map((d) => (this.lightIndex - d + n) % n);
+  }
+
+  /** 结算单格 */
+  private async settleCell(index: number, silent = false) {
+    const cell = CELLS[index];
+    if (cell.sym === "tree") {
+      this.ev.onCellWin(index);
+      this.audio.treeBonus();
+      this.ev.onMessage("送灯!", true);
+      await sleep(900);
+      return;
+    }
+    const bet = this.bets[cell.sym];
+    const odds = cell.odds ?? ODDS[cell.sym];
+    const prize = bet * odds * cell.mult;
+    this.ev.onCellWin(index);
+    if (prize > 0) {
+      if (!silent) this.audio.winFanfare();
+      await this.countUpWin(prize);
+      await sleep(silent ? 250 : 650);
+    } else {
+      await sleep(500);
+    }
+  }
+
+  /** WIN 数字滚动 + 金币声 */
+  private async countUpWin(prize: number) {
+    const from = this.win;
+    const to = from + prize;
+    const steps = Math.min(prize, 30);
+    for (let i = 1; i <= steps; i++) {
+      this.win = Math.round(from + (prize * i) / steps);
+      this.ev.onWin(this.win);
+      this.audio.coin(i);
+      await sleep(Math.max(28, 500 / steps));
+    }
+    this.win = to;
+    this.ev.onWin(this.win);
+  }
+
+  // ── 特殊玩法 ──
+
+  /** 大三元:三色 BAR 依次开出 */
+  private async runBigThree() {
+    this.setPhase("special");
+    this.ev.onMessage("大三元!", true);
+    this.audio.specialFanfare();
+    await sleep(1400);
+    const barCells = CELLS.map((c, i) => ({ c, i }))
+      .filter(({ c }) => c.sym === "bar")
+      .map(({ i }) => i);
+    for (const idx of barCells) {
+      await this.dashTo(idx, 1);
+      await this.settleCell(idx);
+    }
+  }
+
+  /** 大满贯:每个押注符号轮流开一遍 */
+  private async runGrandSlam() {
+    this.setPhase("special");
+    this.ev.onMessage("大满贯!", true);
+    this.audio.specialFanfare();
+    await sleep(1400);
+    // 每个符号选一个代表格(优先高倍)
+    const picks: number[] = [];
+    for (const b of BETS) {
+      const candidates = CELLS.map((c, i) => ({ c, i })).filter(({ c }) => c.sym === b.id);
+      if (candidates.length === 0) continue;
+      candidates.sort((x, y) => (y.c.odds ?? 0) * y.c.mult - (x.c.odds ?? 0) * x.c.mult);
+      picks.push(candidates[0].i);
+    }
+    picks.sort((a, b) => a - b);
+    for (const idx of picks) {
+      await this.dashTo(idx);
+      await this.settleCell(idx);
+    }
+  }
+
+  /** 开火车:连跑几圈,沿途随机连开 8~14 格 */
+  private async runTrain() {
+    this.setPhase("special");
+    this.ev.onMessage("开火车!", true);
+    this.audio.trainWhistle();
+    await sleep(1600);
+    const stops = 8 + Math.floor(Math.random() * 7);
+    for (let s = 0; s < stops; s++) {
+      const hop = 1 + Math.floor(Math.random() * 5);
+      const n = CELLS.length;
+      const target = (this.lightIndex + hop) % n;
+      for (let step = 1; step <= hop; step++) {
+        this.lightIndex = (this.lightIndex + 1) % n;
+        this.ev.onLight(this.lightIndex, this.trail());
+        this.audio.tick();
+        await sleep(70);
+      }
+      await this.settleCell(target, true);
+    }
+    this.audio.winFanfare();
+  }
+
+  /** 送灯:免费再开 2~5 次 */
+  private async runTreeBonus() {
+    const [lo, hi] = TREE_BONUS_SPINS;
+    const times = lo + Math.floor(Math.random() * (hi - lo + 1));
+    this.ev.onMessage(`送灯 x${times}!`, true);
+    await sleep(900);
+    for (let i = 0; i < times; i++) {
+      let target = weightedPick();
+      // 送灯不再送灯,避免套娃
+      while (CELLS[target].sym === "tree") target = weightedPick();
+      await this.dashTo(target, 1);
+      await this.settleCell(target);
+    }
+  }
+
+  // ── 比倍(猜数字 1~13,7 通吃) ──
+
+  async gamble(side: "low" | "high") {
+    if (this.phase !== "settle" || this.win <= 0) {
+      this.audio.deny();
+      return;
+    }
+    this.setPhase("gamble");
+    const result = 1 + Math.floor(Math.random() * 13);
+    // 骰子滚动动画
+    const rolls = 14 + Math.floor(Math.random() * 6);
+    for (let i = 0; i < rolls; i++) {
+      const show = 1 + Math.floor(Math.random() * 13);
+      this.ev.onCenter(String(show).padStart(2, "0"));
+      this.audio.diceTick();
+      await sleep(60 + i * 14);
+    }
+    this.ev.onCenter(String(result).padStart(2, "0"));
+    await sleep(500);
+
+    const won = side === "low" ? result >= 1 && result <= 6 : result >= 8 && result <= 13;
+    if (result === 7) {
+      this.audio.gambleLose();
+      this.ev.onMessage("开出 7,通吃!", true);
+      this.win = 0;
+      this.ev.onWin(0);
+      this.setPhase("idle");
+    } else if (won) {
+      this.audio.gambleWin();
+      this.win *= 2;
+      this.ev.onWin(this.win);
+      this.ev.onMessage(`猜中!奖金翻倍 ${this.win}`, true);
+      this.setPhase("settle");
+    } else {
+      this.audio.gambleLose();
+      this.ev.onMessage("猜错,奖金归零", true);
+      this.win = 0;
+      this.ev.onWin(0);
+      this.setPhase("idle");
+    }
+    await sleep(800);
+    this.ev.onCenter("00");
+    if (this.phase === "settle") this.ev.onMessage("GO 领奖 / 继续比倍");
+    else this.ev.onMessage("");
+  }
+}
