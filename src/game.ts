@@ -4,8 +4,10 @@ import {
   INITIAL_CREDIT,
   MAX_BET_PER_SYMBOL,
   ODDS,
+  SPECIAL_CELLS,
   SPECIAL_CHANCE,
   TREE_BONUS_SPINS,
+  type SpecialKind,
   type SymbolId,
 } from "./config";
 import type { AudioEngine } from "./audio";
@@ -45,6 +47,8 @@ export class Game {
   lastBets: Record<SymbolId, number> | null = null;
   phase: Phase = "idle";
   lightIndex = 0;
+  /** 调试:下一局强制触发的玩法 */
+  private forced: SpecialKind | "tree" | null = null;
 
   constructor(
     private audio: AudioEngine,
@@ -77,7 +81,7 @@ export class Game {
     this.collectWin(false);
     this.bets[id] += amount;
     this.credit -= amount;
-    this.audio.bet();
+    this.audio.bet(BETS.findIndex((b) => b.id === id));
     this.ev.onBets(this.bets);
     this.ev.onCredit(this.credit);
     return true;
@@ -132,7 +136,7 @@ export class Game {
 
   addCredit(v: number) {
     this.credit += v;
-    this.audio.coin();
+    this.audio.credit();
     this.ev.onCredit(this.credit);
     this.ev.onMessage(`上分 +${v}`);
   }
@@ -178,19 +182,30 @@ export class Game {
     this.lastBets = { ...this.bets };
     this.setPhase("spinning");
 
-    // 特殊玩法判定
-    const roll = Math.random();
-    if (roll < SPECIAL_CHANCE.grandSlam) {
-      await this.runGrandSlam();
-    } else if (roll < SPECIAL_CHANCE.grandSlam + SPECIAL_CHANCE.bigThree) {
-      await this.runBigThree();
-    } else if (
-      roll <
-      SPECIAL_CHANCE.grandSlam + SPECIAL_CHANCE.bigThree + SPECIAL_CHANCE.train
-    ) {
-      await this.runTrain();
-    } else {
-      const target = weightedPick();
+    // 特殊玩法判定(调试强制优先)
+    let special: SpecialKind | null = null;
+    const forced = this.forced;
+    this.forced = null;
+    if (forced && forced !== "tree") {
+      special = forced;
+    } else if (!forced) {
+      let roll = Math.random();
+      for (const k of Object.keys(SPECIAL_CHANCE) as SpecialKind[]) {
+        roll -= SPECIAL_CHANCE[k];
+        if (roll < 0) {
+          special = k;
+          break;
+        }
+      }
+    }
+
+    if (special === "grandSlam") await this.runGrandSlam();
+    else if (special === "smallSlam") await this.runSmallSlam();
+    else if (special === "train") await this.runTrain();
+    else if (special) await this.runCellList(special);
+    else {
+      let target = forced === "tree" ? CELLS.findIndex((c) => c.sym === "tree") : weightedPick();
+      if (target < 0) target = weightedPick();
       await this.spinTo(target, 3);
       await this.settleCell(target);
       // 送灯:落在树上
@@ -202,11 +217,22 @@ export class Game {
     this.finishRound();
   }
 
+  /** 调试:强制下一局玩法并立刻开始(没押注就自动全押 +1) */
+  debugTrigger(kind: SpecialKind | "tree") {
+    if (this.phase !== "idle" && this.phase !== "settle") return;
+    if (this.phase === "settle") this.collectWin(false);
+    if (this.totalBet() === 0) this.allPlusOne();
+    if (this.totalBet() === 0) return;
+    this.forced = kind;
+    void this.go();
+  }
+
   private finishRound() {
     for (const b of BETS) this.bets[b.id] = 0;
     this.ev.onBets(this.bets);
     if (this.win > 0) {
       this.setPhase("settle");
+      this.audio.playWinSong();
       this.ev.onMessage("GO 领奖 / 1~6 · 8~13 比倍");
     } else {
       this.setPhase("idle");
@@ -221,11 +247,17 @@ export class Game {
     const distance = laps * n + ((target - from + n) % n);
     const minD = 42;
     const maxD = 360;
+    this.audio.spinStart();
+    let slowed = false;
     for (let step = 1; step <= distance; step++) {
       this.lightIndex = (from + step) % n;
       const progress = step / distance;
       // 前 70% 匀速,后 30% 三次方减速
       const ease = progress < 0.7 ? 0 : Math.pow((progress - 0.7) / 0.3, 3);
+      if (!slowed && progress >= 0.7) {
+        slowed = true;
+        this.audio.spinSlow();
+      }
       const delay = minD + (maxD - minD) * ease;
       this.ev.onLight(this.lightIndex, this.trail());
       this.audio.tick();
@@ -268,11 +300,11 @@ export class Game {
     const prize = bet * odds * cell.mult;
     this.ev.onCellWin(index);
     if (prize > 0) {
-      if (!silent) this.audio.winFanfare();
+      this.audio.winFanfare(cell.sym);
       await this.countUpWin(prize);
       await sleep(silent ? 250 : 650);
     } else {
-      await sleep(500);
+      await sleep(silent ? 120 : 500);
     }
   }
 
@@ -293,17 +325,45 @@ export class Game {
 
   // ── 特殊玩法 ──
 
-  /** 大三元:三色 BAR 依次开出 */
-  private async runBigThree() {
+  private static readonly SPECIAL_NAME: Record<SpecialKind, string> = {
+    grandSlam: "大满贯!",
+    bigThree: "大三元!",
+    bigFour: "大四喜!",
+    smallThree: "小三元!",
+    smallSlam: "小满贯!",
+    train: "开火车!",
+  };
+
+  /** 大三元 / 大四喜 / 小三元:按 SPECIAL_CELLS 依次开出指定格 */
+  private async runCellList(kind: SpecialKind) {
     this.setPhase("special");
-    this.ev.onMessage("大三元!", true);
-    this.audio.specialFanfare();
+    this.ev.onMessage(Game.SPECIAL_NAME[kind], true);
+    this.audio.specialFanfare(kind);
     await sleep(1400);
-    const barCells = CELLS.map((c, i) => ({ c, i }))
-      .filter(({ c }) => c.sym === "bar")
-      .map(({ i }) => i);
-    for (const idx of barCells) {
+    const icons = SPECIAL_CELLS[kind] ?? [];
+    for (const icon of icons) {
+      const idx = CELLS.findIndex((c) => c.icon === icon);
+      if (idx < 0) continue;
       await this.dashTo(idx, 1);
+      await this.settleCell(idx);
+    }
+  }
+
+  /** 小满贯:每个押注符号各开一个 x1 格 */
+  private async runSmallSlam() {
+    this.setPhase("special");
+    this.ev.onMessage("小满贯!", true);
+    this.audio.specialFanfare("smallSlam");
+    await sleep(1400);
+    const picks: number[] = [];
+    for (const b of BETS) {
+      const idx = CELLS.findIndex((c) => c.sym === b.id && c.mult === 1 && !c.odds);
+      const fallback = CELLS.findIndex((c) => c.sym === b.id);
+      picks.push(idx >= 0 ? idx : fallback);
+    }
+    picks.sort((a, b) => a - b);
+    for (const idx of picks) {
+      await this.dashTo(idx);
       await this.settleCell(idx);
     }
   }
@@ -312,7 +372,7 @@ export class Game {
   private async runGrandSlam() {
     this.setPhase("special");
     this.ev.onMessage("大满贯!", true);
-    this.audio.specialFanfare();
+    this.audio.specialFanfare("grandSlam");
     await sleep(1400);
     // 每个符号选一个代表格(优先高倍)
     const picks: number[] = [];
@@ -322,32 +382,31 @@ export class Game {
       candidates.sort((x, y) => (y.c.odds ?? 0) * y.c.mult - (x.c.odds ?? 0) * x.c.mult);
       picks.push(candidates[0].i);
     }
-    picks.sort((a, b) => a - b);
+    const n = CELLS.length;
+    const from = this.lightIndex;
+    picks.sort((a, b) => ((a - from + n) % n) - ((b - from + n) % n));
     for (const idx of picks) {
       await this.dashTo(idx);
       await this.settleCell(idx);
     }
   }
 
-  /** 开火车:连跑几圈,沿途随机连开 8~14 格 */
+  /** 开火车:灯从当前位置一格一格顺时针前进,走过的每一格依次结算,连开 8~14 格 */
   private async runTrain() {
     this.setPhase("special");
     this.ev.onMessage("开火车!", true);
     this.audio.trainWhistle();
     await sleep(1600);
     const stops = 8 + Math.floor(Math.random() * 7);
+    const n = CELLS.length;
     for (let s = 0; s < stops; s++) {
-      const hop = 1 + Math.floor(Math.random() * 5);
-      const n = CELLS.length;
-      const target = (this.lightIndex + hop) % n;
-      for (let step = 1; step <= hop; step++) {
-        this.lightIndex = (this.lightIndex + 1) % n;
-        this.ev.onLight(this.lightIndex, this.trail());
-        this.audio.tick();
-        await sleep(70);
-      }
-      await this.settleCell(target, true);
+      this.lightIndex = (this.lightIndex + 1) % n;
+      this.ev.onLight(this.lightIndex, this.trail());
+      this.audio.tick();
+      await sleep(160);
+      await this.settleCell(this.lightIndex, true);
     }
+    this.audio.trainStop();
     this.audio.winFanfare();
   }
 
@@ -377,6 +436,7 @@ export class Game {
     const result = 1 + Math.floor(Math.random() * 13);
     // 骰子滚动动画
     const rolls = 14 + Math.floor(Math.random() * 6);
+    this.audio.diceRoll();
     for (let i = 0; i < rolls; i++) {
       const show = 1 + Math.floor(Math.random() * 13);
       this.ev.onCenter(String(show).padStart(2, "0"));
@@ -388,6 +448,7 @@ export class Game {
 
     const won = side === "low" ? result >= 1 && result <= 6 : result >= 8 && result <= 13;
     if (result === 7) {
+      this.audio.stopRingtone();
       this.audio.gambleLose();
       this.ev.onMessage("开出 7,通吃!", true);
       this.win = 0;
@@ -400,6 +461,7 @@ export class Game {
       this.ev.onMessage(`猜中!奖金翻倍 ${this.win}`, true);
       this.setPhase("settle");
     } else {
+      this.audio.stopRingtone();
       this.audio.gambleLose();
       this.ev.onMessage("猜错,奖金归零", true);
       this.win = 0;

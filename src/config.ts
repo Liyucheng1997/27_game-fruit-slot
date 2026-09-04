@@ -90,11 +90,23 @@ export const ODDS_STRIP = [120, 40, 30, 20, 20, 15, 10, 5];
 export const INITIAL_CREDIT = 500;
 export const MAX_BET_PER_SYMBOL = 99;
 
-/** 特殊玩法触发概率(每次开奖前判定一次) */
-export const SPECIAL_CHANCE = {
-  grandSlam: 0.004, // 大满贯:全部押注符号轮流开一遍
-  bigThree: 0.01, // 大三元:三色 BAR 依次开出
+export type SpecialKind = "grandSlam" | "bigThree" | "bigFour" | "smallThree" | "smallSlam" | "train";
+
+/** 特殊玩法触发概率(每次开奖前判定一次,依次累加判定) */
+export const SPECIAL_CHANCE: Record<SpecialKind, number> = {
+  grandSlam: 0.004, // 大满贯:8 个符号各开最高倍格
+  bigThree: 0.008, // 大三元:三色 BAR 依次开出
+  bigFour: 0.008, // 大四喜:铃铛/西瓜/橙子/芒果四个 x3 格
+  smallThree: 0.012, // 小三元:双星 x3 / 77 x3 / 双铃 x3
+  smallSlam: 0.008, // 小满贯:8 个符号各开一个 x1 格
   train: 0.016, // 开火车:灯连跑,一路连开
+};
+
+/** 各特殊玩法要开出的格子(icon 名,见 CELLS) */
+export const SPECIAL_CELLS: Partial<Record<SpecialKind, string[]>> = {
+  bigThree: ["bar25", "bar50", "bar120"],
+  bigFour: ["bell2", "melon2", "orange3", "mango3"],
+  smallThree: ["star2", "seven77", "bell2"],
 };
 
 /** 送灯(树)奖励:额外免费开奖次数范围 */

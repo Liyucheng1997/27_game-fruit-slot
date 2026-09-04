@@ -1,159 +1,169 @@
 import "./styles.css";
-import { BETS, CELLS, ODDS_STRIP, type SymbolId } from "./config";
-import { ICONS, pillIcon } from "./icons";
+import { BETS, CELLS, type SpecialKind, type SymbolId } from "./config";
 import { createSegDisplay } from "./sevenseg";
 import { AudioEngine } from "./audio";
 import { Game, type Phase } from "./game";
 
 const app = document.getElementById("app")!;
+const IMG = "arcade/img/";
+app.style.backgroundImage = `url(${IMG}SlotBg.png)`;
 
-// ── 棋盘格位 → CSS Grid 坐标(顺时针 24 格) ──
+// ── 整机底图 SlotMachine.png 的原始尺寸,所有坐标以它为准 ──
+const MACHINE_W = 1497;
+const MACHINE_H = 1440;
+
+// 24 格外圈:9 列 x 5 行,格子 115px,间距 118px,左上角 (219,318)
+const CELL_X0 = 219;
+const CELL_Y0 = 318;
+const CELL_PITCH = 118;
+const CELL_SIZE = 115;
+
+// 棋盘格位 → 行列(顺时针 24 格)
 function cellPos(i: number): { row: number; col: number } {
-  if (i <= 8) return { row: 1, col: i + 1 };
-  if (i <= 11) return { row: i - 7, col: 9 };
-  if (i <= 20) return { row: 5, col: 9 - (i - 12) };
-  return { row: 4 - (i - 21), col: 1 };
+  if (i <= 8) return { row: 0, col: i };
+  if (i <= 11) return { row: i - 8, col: 8 };
+  if (i <= 20) return { row: 4, col: 8 - (i - 12) };
+  return { row: 3 - (i - 21), col: 0 };
 }
 
-// ── 中央屏幕的装饰画(SVG,若 public/center.jpg 存在则显示图片) ──
-const screenArt = `
-<svg viewBox="0 0 700 430" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg">
-  <defs>
-    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#2b2350"/><stop offset="0.6" stop-color="#4a3a78"/><stop offset="1" stop-color="#1e1838"/>
-    </linearGradient>
-    <radialGradient id="moon" cx="0.5" cy="0.5" r="0.5">
-      <stop offset="0" stop-color="#fff7d8"/><stop offset="0.7" stop-color="#f0dc9a"/><stop offset="1" stop-color="rgba(240,220,154,0)"/>
-    </radialGradient>
-    <linearGradient id="snake" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#e8e0f5"/><stop offset="1" stop-color="#9a86c8"/>
-    </linearGradient>
-  </defs>
-  <rect width="700" height="430" fill="url(#sky)"/>
-  <circle cx="560" cy="80" r="70" fill="url(#moon)" opacity="0.8"/>
-  <g fill="#241d44">
-    <ellipse cx="90" cy="120" rx="70" ry="90"/><rect x="82" y="150" width="16" height="160"/>
-    <ellipse cx="230" cy="90" rx="60" ry="80"/><rect x="222" y="120" width="16" height="200"/>
-    <ellipse cx="480" cy="110" rx="65" ry="85"/><rect x="472" y="140" width="16" height="180"/>
-    <ellipse cx="630" cy="140" rx="55" ry="75"/><rect x="622" y="170" width="16" height="150"/>
-  </g>
-  <path d="M-20 330 C120 300 260 350 380 320 C500 292 620 340 720 315 L720 430 L-20 430 Z" fill="#191338"/>
-  <path d="M60 300 C180 180 360 150 470 210 C560 258 540 330 430 330 C330 330 300 260 380 240 C440 226 500 260 470 300"
-    fill="none" stroke="url(#snake)" stroke-width="34" stroke-linecap="round" opacity="0.9"/>
-  <circle cx="72" cy="296" r="24" fill="url(#snake)"/>
-  <circle cx="64" cy="290" r="4" fill="#3a2a5a"/>
-  <circle cx="250" cy="345" r="18" fill="#e8302e" stroke="#8a1414" stroke-width="2"/>
-  <path d="M250 328 C251 322 254 319 258 318" stroke="#5b3a17" stroke-width="3" fill="none"/>
-  <g fill="#fff">
-    <circle cx="140" cy="60" r="2"/><circle cx="320" cy="40" r="2.5"/><circle cx="420" cy="70" r="2"/>
-    <circle cx="620" cy="40" r="2"/><circle cx="60" cy="200" r="2"/><circle cx="660" cy="230" r="2"/>
-  </g>
-</svg>`;
+/** 押注药丸图片 */
+const PILL_IMG: Record<SymbolId, string> = {
+  bar: "Bar",
+  seven: "7",
+  star: "Star",
+  melon: "Watermelon",
+  bell: "Bell",
+  mango: "Mango",
+  orange: "Orange",
+  apple: "Apple",
+};
+
+/** 赔率提示灯(底图已画死 120 和 5,中间 6 个是可亮灭的贴图) */
+const RATE_HINTS: { sym: SymbolId; img: string }[] = [
+  { sym: "seven", img: "RateHint_40" },
+  { sym: "star", img: "RateHint_30" },
+  { sym: "melon", img: "RateHint_20" },
+  { sym: "bell", img: "RateHint_20" },
+  { sym: "mango", img: "RateHint_15" },
+  { sym: "orange", img: "RateHint_10" },
+];
+
+function imgBtn(id: string, name: string, x: number, y: number, w: number, h: number, title: string) {
+  return `<button class="img-btn" id="${id}" title="${title}" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px">
+    <img class="up" src="${IMG}${name}.png" alt="${title}" draggable="false">
+    <img class="down" src="${IMG}${name}_Pressed.png" alt="" draggable="false">
+  </button>`;
+}
 
 // ── DOM 结构 ──
 app.innerHTML = `
-<div id="stage">
-  <div id="machine">
-    <div class="crown">
-      <div class="crown-fin left"></div>
-      <div class="crown-inset"></div>
-      <div class="crown-fin right"></div>
-      <button class="sound-btn" id="soundBtn" title="音量">🔊</button>
-    </div>
+<div id="stage" style="width:${MACHINE_W}px;height:${MACHINE_H}px">
+  <img id="machineBg" src="${IMG}SlotMachine.png" alt="街机水果机" draggable="false">
 
-    <div class="score-row">
-      <div class="score-group">
-        <button class="score-label" id="winBtn">WIN</button>
-        <div class="led-frame pink"><div class="led-window" id="winSeg"></div></div>
-      </div>
-      <div class="score-group">
-        <div class="led-frame teal"><div class="led-window" id="creditSeg"></div></div>
-        <button class="score-label" id="creditBtn">CREDIT</button>
-      </div>
-    </div>
+  <div id="cells"></div>
 
-    <div class="neon-strip"></div>
+  <button class="hit" id="creditBtn" title="上分 +100" style="left:185px;top:140px;width:140px;height:72px"></button>
+  <button class="hit" id="winBtn" title="领奖落袋" style="left:1178px;top:140px;width:140px;height:72px"></button>
 
-    <div class="board-frame">
-      <div class="board" id="board">
-        <div class="screen">
-          <div class="screen-art">${screenArt}</div>
-          <img class="screen-img" src="center.jpg" alt="">
-          <div class="jp-badge">JP</div>
-          <div class="msg-line" id="msgLine"></div>
-          <div class="counter-frame"><div class="counter" id="counterSeg"></div></div>
-          <div class="announce" id="announce"></div>
-        </div>
-      </div>
-    </div>
+  <div class="led" id="winSeg" style="left:378px;top:152px;width:312px;height:46px"></div>
+  <div class="led" id="creditSeg" style="left:811px;top:152px;width:312px;height:46px"></div>
 
-    <div class="odds-row" id="oddsRow"></div>
+  <div class="screen-overlay" id="screenOverlay">
+    <div class="msg-line" id="msgLine"></div>
+    <div class="announce" id="announce"></div>
+  </div>
+  <div class="led counter" id="counterSeg" style="left:668px;top:701px;width:160px;height:50px"></div>
 
-    <div class="bet-row" id="betRow"></div>
+  <div id="rateRow"></div>
+  <div id="betRow"></div>
 
-    <div class="deck">
-      <div class="deck-left">
-        <button class="arrow-btn" id="clearBtn" title="退注(清空押注)">
-          <svg viewBox="0 0 100 100"><defs><linearGradient id="agl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7ef0dc"/><stop offset="1" stop-color="#1fa98c"/></linearGradient></defs><path d="M78 15 L38 50 L78 85 L62 85 L22 50 L62 15 Z" fill="url(#agl)"/></svg>
-        </button>
-        <button class="arrow-btn" id="rebetBtn" title="复押上一局">
-          <svg viewBox="0 0 100 100"><defs><linearGradient id="agr" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7ef0dc"/><stop offset="1" stop-color="#1fa98c"/></linearGradient></defs><path d="M22 15 L62 50 L22 85 L38 85 L78 50 L38 15 Z" fill="url(#agr)"/></svg>
-        </button>
-      </div>
-      <button class="go-btn" id="goBtn">GO</button>
-      <div class="deck-right">
-        <div class="guess-col">
-          <button class="guess-btn" id="lowBtn">1~6</button>
-          <button class="guess-btn" id="highBtn">8~13</button>
-        </div>
-        <button class="all-btn" id="allBtn">ALL<br>+1</button>
-      </div>
-    </div>
+  ${imgBtn("clearBtn", "LeftButton", 160, 1283, 143, 107, "退注(清空押注)")}
+  ${imgBtn("rebetBtn", "RightButton", 335, 1288, 144, 100, "复押上一局")}
+  ${imgBtn("goBtn", "GoButton", 578, 1298, 343, 114, "GO 开始 / 领奖")}
+  ${imgBtn("lowBtn", "SmallButton", 996, 1251, 166, 54, "比倍:猜 1~6")}
+  ${imgBtn("highBtn", "BigButton", 1011, 1306, 174, 64, "比倍:猜 8~13")}
+  ${imgBtn("allBtn", "AllButton", 1250, 1250, 152, 116, "全押 +1")}
 
-    <div class="spark s1"></div><div class="spark s2"></div><div class="spark s3"></div>
-    <div class="spark s4"></div><div class="spark s5"></div><div class="spark s6"></div>
+  <button class="sound-btn" id="soundBtn" title="音量">🔊</button>
+
+  <div id="lamps"></div>
+
+  <div id="debugPanel">
+    <div class="debug-title">调试</div>
+    <button data-kind="grandSlam">大满贯</button>
+    <button data-kind="bigThree">大三元</button>
+    <button data-kind="bigFour">大四喜</button>
+    <button data-kind="smallThree">小三元</button>
+    <button data-kind="smallSlam">小满贯</button>
+    <button data-kind="train">开火车</button>
+    <button data-kind="tree">送灯</button>
   </div>
 </div>`;
 
-// 自定义中央图:加载失败就隐藏,露出 SVG 装饰画
-const screenImg = app.querySelector<HTMLImageElement>(".screen-img")!;
-screenImg.addEventListener("error", () => screenImg.remove());
+// ── 四周跑马灯:覆盖底图上 8 颗固定星光,依次点亮 ──
+const LAMP_POS: [number, number][] = [
+  [128, 108], [1368, 108], [1368, 470], [1368, 835], [1368, 1170],
+  [128, 1170], [128, 835], [128, 470],
+];
+const lampsHost = document.getElementById("lamps")!;
+LAMP_POS.forEach(([x, y], i) => {
+  const el = document.createElement("div");
+  el.className = "lamp";
+  el.style.left = `${x}px`;
+  el.style.top = `${y}px`;
+  el.style.animationDelay = `${(i / LAMP_POS.length) * 1.6}s`;
+  lampsHost.appendChild(el);
+});
 
-// ── 生成 24 格 ──
-const board = document.getElementById("board")!;
+// ── 调试面板 ──
+document.getElementById("debugPanel")!.addEventListener("click", (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-kind]");
+  if (!btn) return;
+  game.debugTrigger(btn.dataset.kind as SpecialKind | "tree");
+});
+
+// ── 生成 24 格跑灯罩 ──
+const cellsHost = document.getElementById("cells")!;
 const cellEls: HTMLElement[] = [];
 CELLS.forEach((cell, i) => {
   const { row, col } = cellPos(i);
   const el = document.createElement("div");
   el.className = "cell" + (cell.icon === "tree" ? " cell-tree" : "");
-  el.style.gridRow = String(row);
-  el.style.gridColumn = String(col);
-  el.innerHTML = `<div class="cell-icon">${ICONS[cell.icon]()}</div>${
-    cell.tag ? `<div class="cell-tag">${cell.tag}</div>` : ""
-  }`;
-  board.appendChild(el);
+  el.style.left = `${CELL_X0 + col * CELL_PITCH}px`;
+  el.style.top = `${CELL_Y0 + row * CELL_PITCH}px`;
+  el.style.width = `${CELL_SIZE}px`;
+  el.style.height = `${CELL_SIZE}px`;
+  cellsHost.appendChild(el);
   cellEls.push(el);
 });
 
-// ── 赔率横条 ──
-const oddsRow = document.getElementById("oddsRow")!;
-ODDS_STRIP.forEach((v, i) => {
-  const el = document.createElement("div");
-  el.className = "odds-tile" + (i === 0 || i === ODDS_STRIP.length - 1 ? " big" : "");
-  el.textContent = String(v);
-  oddsRow.appendChild(el);
+// ── 赔率提示灯 ──
+const rateRow = document.getElementById("rateRow")!;
+const rateEls: { sym: SymbolId; img: HTMLImageElement; name: string }[] = [];
+RATE_HINTS.forEach((h, i) => {
+  const img = document.createElement("img");
+  img.className = "rate-hint";
+  img.src = `${IMG}${h.img}_Off.png`;
+  img.draggable = false;
+  img.style.left = `${337 + i * 140}px`;
+  img.style.top = `947px`;
+  rateRow.appendChild(img);
+  rateEls.push({ sym: h.sym, img, name: h.img });
 });
 
 // ── 押注区 ──
 const betRow = document.getElementById("betRow")!;
 const betSegs: { update(v: number | string): void }[] = [];
 const podEls: HTMLElement[] = [];
-BETS.forEach((b) => {
+BETS.forEach((b, i) => {
   const pod = document.createElement("button");
   pod.className = "bet-pod";
+  pod.title = `押 ${b.name}(赔率 ${b.odds})`;
+  pod.style.left = `${181 + i * 143}px`;
+  pod.style.top = `1008px`;
   pod.innerHTML = `
-    <div class="bet-led"><div class="bet-seg"></div></div>
-    <div class="bet-pill" style="background:${b.pill}"><div class="bet-pill-icon">${pillIcon(b.id)}</div></div>`;
+    <div class="bet-seg"></div>
+    <img class="bet-pill" src="${IMG}${PILL_IMG[b.id]}.png" alt="${b.name}" draggable="false">`;
   betRow.appendChild(pod);
   podEls.push(pod);
   betSegs.push(
@@ -206,6 +216,9 @@ const game = new Game(audio, {
       betSegs[i].update(bets[b.id]);
       podEls[i].classList.toggle("has-bet", bets[b.id] > 0);
     });
+    for (const r of rateEls) {
+      r.img.src = `${IMG}${r.name}_${bets[r.sym] > 0 ? "On" : "Off"}.png`;
+    }
   },
   onCenter(v) {
     counterSeg.update(v);
@@ -226,8 +239,10 @@ const game = new Game(audio, {
     }
   },
   onPhase(phase: Phase) {
-    document.getElementById("goBtn")!.classList.toggle("glow", phase === "settle");
+    lampsHost.classList.toggle("fast", phase === "spinning" || phase === "special");
+    lampsHost.classList.toggle("party", phase === "settle" || phase === "gamble");
     const gambleOn = phase === "settle";
+    document.getElementById("goBtn")!.classList.toggle("glow", gambleOn);
     document.getElementById("lowBtn")!.classList.toggle("glow", gambleOn);
     document.getElementById("highBtn")!.classList.toggle("glow", gambleOn);
   },
@@ -237,8 +252,12 @@ creditSeg.update(game.credit);
 counterSeg.update("00");
 
 // ── 交互 ──
+let unlocked = false;
 function unlock() {
+  if (unlocked) return;
+  unlocked = true;
   audio.unlock();
+  audio.startMusic();
 }
 document.addEventListener("pointerdown", unlock, { once: true });
 document.addEventListener("keydown", unlock, { once: true });
@@ -264,6 +283,11 @@ podEls.forEach((pod, i) => {
   pod.addEventListener("pointerup", stop);
   pod.addEventListener("pointerleave", stop);
 });
+
+// 图片按钮的按下/松开声
+for (const btn of Array.from(app.querySelectorAll<HTMLButtonElement>(".img-btn"))) {
+  btn.addEventListener("pointerdown", () => audio.buttonDown());
+}
 
 document.getElementById("goBtn")!.addEventListener("click", () => void game.go());
 document.getElementById("allBtn")!.addEventListener("click", () => game.allPlusOne());
@@ -317,18 +341,17 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-// ── 自适应缩放 ──
+// ── 自适应缩放:整机等比缩放到视口 ──
 const stage = document.getElementById("stage")!;
 function fit() {
-  const w = 990;
-  const h = 1130;
   const vw = Math.max(window.innerWidth, document.documentElement.clientWidth || 0);
   const vh = Math.max(window.innerHeight, document.documentElement.clientHeight || 0);
   if (vw === 0 || vh === 0) {
     window.setTimeout(fit, 120);
     return;
   }
-  stage.style.transform = `scale(${Math.min(vw / w, vh / h)})`;
+  const scale = Math.min((vw - 16) / (MACHINE_W + 380), (vh - 8) / MACHINE_H);
+  stage.style.transform = `scale(${scale}) translate(-50%, -50%)`;
 }
 window.addEventListener("resize", fit);
 window.addEventListener("load", fit);

@@ -1,52 +1,65 @@
-// Web Audio 合成:街机音效 + 结算时的原创怀旧“和弦铃声”旋律。
-// 如果 public/music/ 下放了 ring1.mp3 / ring2.mp3 / ring3.mp3,会优先播放你自己的歌。
+// 音效引擎:播放《老虎机少女》街机模式的原版采样(public/arcade/sfx/*.wav)。
+// 中奖后随机播放原版 46 首中奖歌曲(public/arcade/music/*.mp3,清单在 songs.json),
+// 一直放到下一次 GO;若 public/music/ 下放了 ring1.mp3 / ring2.mp3 / ring3.mp3,也会加入随机池。
 
-type Note = [midi: number, beats: number]; // midi 0 = 休止
+import type { SymbolId, SpecialKind } from "./config";
 
-function mtof(m: number): number {
-  return 440 * Math.pow(2, (m - 69) / 12);
+const SFX_DIR = "arcade/sfx/";
+const MUSIC_DIR = "arcade/music/";
+
+/** 所有采样名(对应 public/arcade/sfx/<name>.wav) */
+const SFX = [
+  "bet1", "bet2", "bet3", "bet4", "bet5", "bet6", "bet7", "bet8",
+  "allbet", "deny", "tick", "spin_start", "spin_mid", "spin_end", "land",
+  "score", "ding", "congrats", "tree",
+  "win_apple", "win_orange", "win_mango", "win_melon", "win_bell", "win_star", "win_seven", "win_bar",
+  "big_three", "grand_slam", "small_slam", "small_three", "train", "train_whistle", "train_music",
+  "dice_roll", "gamble_win", "gamble_win2", "gamble_lose", "gamble_lose2",
+  "btn_down", "btn_up", "start_music", "big_four", "flowers", "long_beep",
+] as const;
+type SfxName = (typeof SFX)[number];
+
+const WIN_SFX: Record<SymbolId, SfxName> = {
+  apple: "win_apple",
+  orange: "win_orange",
+  mango: "win_mango",
+  melon: "win_melon",
+  bell: "win_bell",
+  star: "win_star",
+  seven: "win_seven",
+  bar: "win_bar",
+};
+
+interface Handle {
+  stop(): void;
 }
-
-// ── 三段原创小旋律,慢板伤感调式,模仿 2000 年代和弦铃声的味道 ──
-// (原创写就,不是任何已有歌曲的旋律)
-
-// 《旧街灯》 A 小调,缓慢下行的叹息句
-const MELODY_A: Note[] = [
-  [76, 1], [79, 1], [81, 1.5], [79, 0.5], [76, 1], [74, 1],
-  [72, 2], [0, 0.5], [72, 0.5], [74, 1], [76, 1.5], [74, 0.5],
-  [72, 1], [69, 1], [67, 2.5], [0, 0.5],
-  [64, 1], [67, 1], [69, 1.5], [72, 0.5], [69, 1], [67, 1], [69, 3],
-];
-
-// 《晚风》 D 小调五声,起伏摇曳
-const MELODY_B: Note[] = [
-  [69, 1], [72, 1], [74, 2], [74, 1], [77, 1], [74, 1], [72, 1],
-  [69, 2], [0, 0.5], [67, 0.5], [69, 1], [72, 1], [69, 1], [65, 1],
-  [62, 2.5], [0, 0.5], [65, 1], [67, 1], [69, 1], [72, 1], [74, 1], [72, 1], [74, 3],
-];
-
-// 《夏夜游戏厅》 C 大调,亮一点的收尾句
-const MELODY_C: Note[] = [
-  [72, 0.5], [76, 0.5], [79, 1], [76, 1], [79, 1], [81, 2],
-  [79, 1], [76, 1], [74, 1], [72, 2], [0, 0.5],
-  [69, 0.5], [72, 0.5], [74, 1], [76, 1], [74, 1], [72, 1], [67, 1], [72, 3],
-];
-
-const MELODIES = [MELODY_A, MELODY_B, MELODY_C];
 
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
+  private buffers = new Map<SfxName, AudioBuffer>();
+  private loading = new Map<SfxName, Promise<AudioBuffer | null>>();
   private ringFiles: (HTMLAudioElement | null)[] = [];
+  private songs: string[] = [];
+  private lastSong = -1;
   private currentRing: HTMLAudioElement | null = null;
+  private trainLoop: Handle | null = null;
+  private spinLoop: Handle | null = null;
+  private lastTick = 0;
   volume = 0.6;
 
   constructor() {
+    // 原版中奖歌曲清单
+    fetch(`${MUSIC_DIR}songs.json`)
+      .then((r) => (r.ok ? r.json() : []))
+      .then((list: unknown) => {
+        if (Array.isArray(list)) this.songs = list.filter((x): x is string => typeof x === "string");
+      })
+      .catch(() => {});
     // 探测用户自备铃声
     for (let i = 1; i <= 3; i++) {
       const el = new Audio();
       el.preload = "auto";
-      let ok: HTMLAudioElement | null = null;
       el.addEventListener("canplaythrough", () => {
         this.ringFiles[i - 1] = el;
       });
@@ -54,7 +67,7 @@ export class AudioEngine {
         this.ringFiles[i - 1] = null;
       });
       el.src = `music/ring${i}.mp3`;
-      this.ringFiles.push(ok);
+      this.ringFiles.push(null);
     }
   }
 
@@ -65,6 +78,8 @@ export class AudioEngine {
       this.master = this.ctx.createGain();
       this.master.gain.value = this.volume;
       this.master.connect(this.ctx.destination);
+      // 预载全部采样
+      for (const n of SFX) void this.load(n);
     }
     if (this.ctx.state === "suspended") void this.ctx.resume();
   }
@@ -72,169 +87,239 @@ export class AudioEngine {
   setVolume(v: number) {
     this.volume = v;
     if (this.master) this.master.gain.value = v;
+    if (this.currentRing) this.currentRing.volume = this.songVolume();
   }
 
-  private tone(
-    freq: number,
-    start: number,
-    dur: number,
-    type: OscillatorType = "square",
-    gain = 0.15,
-    slide = 0,
-  ) {
-    if (!this.ctx || !this.master) return;
-    const t = this.ctx.currentTime + start;
-    const osc = this.ctx.createOscillator();
-    const g = this.ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, t);
-    if (slide) osc.frequency.exponentialRampToValueAtTime(Math.max(30, freq + slide), t + dur);
-    g.gain.setValueAtTime(0, t);
-    g.gain.linearRampToValueAtTime(gain, t + 0.008);
-    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    osc.connect(g).connect(this.master);
-    osc.start(t);
-    osc.stop(t + dur + 0.05);
+  private songVolume() {
+    return Math.min(1, this.volume * 1.3);
+  }
+
+  private load(name: SfxName): Promise<AudioBuffer | null> {
+    const cached = this.buffers.get(name);
+    if (cached) return Promise.resolve(cached);
+    let p = this.loading.get(name);
+    if (!p) {
+      p = fetch(`${SFX_DIR}${name}.wav`)
+        .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(r.statusText))))
+        .then((ab) => this.ctx!.decodeAudioData(ab))
+        .then((buf) => {
+          this.buffers.set(name, buf);
+          return buf;
+        })
+        .catch(() => null);
+      this.loading.set(name, p);
+    }
+    return p;
+  }
+
+  /** 播放一个采样;已加载的立即播,未加载的加载完再播(delay 秒后开始) */
+  private play(name: SfxName, gain = 1, loop = false, delay = 0): Handle {
+    if (!this.ctx || !this.master) return { stop() {} };
+    let src: AudioBufferSourceNode | null = null;
+    let stopped = false;
+    const start = (buf: AudioBuffer) => {
+      if (stopped || !this.ctx || !this.master) return;
+      src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = loop;
+      const g = this.ctx.createGain();
+      g.gain.value = gain;
+      src.connect(g).connect(this.master);
+      src.start(this.ctx.currentTime + delay);
+    };
+    const buf = this.buffers.get(name);
+    if (buf) start(buf);
+    else void this.load(name).then((b) => b && start(b));
+    return {
+      stop: () => {
+        stopped = true;
+        try {
+          src?.stop();
+        } catch {
+          /* 已结束 */
+        }
+      },
+    };
   }
 
   // ── 基础音效 ──
 
-  /** 跑灯滴答 */
+  /** 跑灯滴答(节流,避免过密) */
   tick() {
-    this.tone(1400, 0, 0.045, "square", 0.07);
+    const now = performance.now();
+    if (now - this.lastTick < 35) return;
+    this.lastTick = now;
+    this.play("tick", 0.9);
   }
 
-  /** 加注 */
-  bet() {
-    this.tone(760, 0, 0.07, "square", 0.11);
-    this.tone(1140, 0.05, 0.06, "square", 0.08);
+  /** 跑灯开始:"跑动_开始"(1.7s)接上循环的"跑动_中",直到落点 */
+  spinStart() {
+    this.spinStop();
+    this.play("spin_start");
+    this.spinLoop = this.play("spin_mid", 1, true, 1.65);
   }
 
-  /** 全押 */
+  /** 跑灯进入减速段:叠一段"跑动_结束",循环继续到落点 */
+  spinSlow() {
+    this.play("spin_end");
+  }
+
+  spinStop() {
+    if (this.spinLoop) {
+      this.spinLoop.stop();
+      this.spinLoop = null;
+    }
+  }
+
+  /** 加注:8 个符号各有自己的音高 */
+  bet(index = 0) {
+    this.play(`bet${Math.min(8, Math.max(1, index + 1))}` as SfxName);
+  }
+
+  /** 全押 / 复押 */
   allBet() {
-    for (let i = 0; i < 4; i++) this.tone(600 + i * 160, i * 0.045, 0.06, "square", 0.09);
+    this.play("allbet");
   }
 
   /** 无效操作 */
   deny() {
-    this.tone(180, 0, 0.15, "square", 0.12, -60);
+    this.play("deny", 0.8);
   }
 
   /** 落点定格 */
   land() {
-    this.tone(880, 0, 0.1, "square", 0.14);
-    this.tone(1320, 0.08, 0.16, "square", 0.12);
+    this.spinStop();
+    this.play("land");
   }
 
-  /** 计分进账(逐声金币) */
+  /** 计分进账(整段计分声,只在开始滚数时叫一次) */
   coin(i = 0) {
-    this.tone(1568, i * 0.001, 0.09, "square", 0.09);
-    this.tone(2093, 0.045, 0.12, "sine", 0.1);
+    if (i <= 1) this.play("score");
   }
 
-  /** 中奖小号角 */
-  winFanfare() {
-    const seq = [523, 659, 784, 1047];
-    seq.forEach((f, i) => this.tone(f, i * 0.09, 0.14, "square", 0.13));
-    this.tone(1047, 0.36, 0.4, "triangle", 0.12);
+  /** 上分 */
+  credit() {
+    this.play("ding");
   }
 
-  /** 特殊玩法宣告(大三元/开火车/大满贯) */
-  specialFanfare() {
-    const seq = [392, 523, 659, 784, 1047, 1319];
-    seq.forEach((f, i) => {
-      this.tone(f, i * 0.08, 0.16, "square", 0.14);
-      this.tone(f / 2, i * 0.08, 0.16, "triangle", 0.1);
-    });
-    this.tone(1568, 0.5, 0.5, "square", 0.12);
+  /** 中奖:按符号播放原版中奖音 */
+  winFanfare(sym?: SymbolId) {
+    this.play(sym ? WIN_SFX[sym] : "congrats");
+  }
+
+  /** 特殊玩法宣告 */
+  specialFanfare(kind: SpecialKind) {
+    const map: Record<SpecialKind, SfxName> = {
+      bigThree: "big_three",
+      grandSlam: "grand_slam",
+      train: "train",
+      bigFour: "big_four",
+      smallThree: "small_three",
+      smallSlam: "small_slam",
+    };
+    this.play(map[kind]);
   }
 
   /** 送灯 */
   treeBonus() {
-    for (let i = 0; i < 6; i++) this.tone(880 + i * 130, i * 0.06, 0.09, "triangle", 0.12);
+    this.play("tree");
+  }
+
+  /** 比倍开始:高音滚动 */
+  diceRoll() {
+    this.play("dice_roll");
   }
 
   /** 骰子滚动声(一步) */
   diceTick() {
-    this.tone(500 + Math.random() * 900, 0, 0.04, "square", 0.07);
+    this.tick();
   }
 
   /** 比倍赢 */
   gambleWin() {
-    [659, 831, 988, 1319].forEach((f, i) => this.tone(f, i * 0.07, 0.12, "square", 0.13));
+    this.play(Math.random() < 0.5 ? "gamble_win" : "gamble_win2");
   }
 
   /** 比倍输 */
   gambleLose() {
-    this.tone(330, 0, 0.25, "sawtooth", 0.12, -120);
-    this.tone(165, 0.2, 0.4, "sawtooth", 0.12, -60);
+    this.play(Math.random() < 0.5 ? "gamble_lose" : "gamble_lose2");
   }
 
-  /** 开火车汽笛 */
+  /** 开火车:汽笛 + 循环火车音乐 */
   trainWhistle() {
-    this.tone(622, 0, 0.5, "square", 0.1);
-    this.tone(740, 0, 0.5, "square", 0.1);
-    this.tone(622, 0.6, 0.8, "square", 0.1);
-    this.tone(740, 0.6, 0.8, "square", 0.1);
+    this.play("train");
+    this.play("train_whistle", 1, false, 0.8);
+    this.trainStop();
+    this.trainLoop = this.play("train_music", 0.6, true, 1.4);
   }
 
-  // ── 结算铃声 ──
+  trainStop() {
+    if (this.trainLoop) {
+      this.trainLoop.stop();
+      this.trainLoop = null;
+    }
+  }
+
+  /** 按钮按下 / 松开 */
+  buttonDown() {
+    this.play("btn_down");
+  }
+  buttonUp() {
+    this.play("btn_up");
+  }
+
+  /** 进入街机时的开场音乐 */
+  startMusic() {
+    this.play("start_music");
+  }
+
+  // ── 中奖歌曲 ──
+
+  /** 是否正在放歌 */
+  get songPlaying(): boolean {
+    return !!this.currentRing && !this.currentRing.paused;
+  }
 
   /**
-   * 每轮结束的怀旧铃声。优先播用户放在 public/music/ringN.mp3 的歌,
-   * 否则播放内置原创和弦铃声旋律。
+   * 中奖后放歌:从原版 46 首里随机挑一首(不与上一首重复),整曲播放,
+   * 直到 stopRingtone()(下一次 GO / 比倍输光)。用户自备 ringN.mp3 也在随机池里。
    */
-  playRingtone() {
+  playWinSong() {
+    if (this.songPlaying) return;
     this.stopRingtone();
-    const files = this.ringFiles.filter((f): f is HTMLAudioElement => !!f);
-    if (files.length > 0) {
-      const el = files[Math.floor(Math.random() * files.length)];
-      el.currentTime = 0;
-      el.volume = Math.min(1, this.volume + 0.2);
-      void el.play();
-      this.currentRing = el;
-      // 只放 12 秒片段
-      window.setTimeout(() => {
-        if (this.currentRing === el) this.fadeOutRing();
-      }, 12000);
-      return;
-    }
-    if (!this.ctx) return;
-    const melody = MELODIES[Math.floor(Math.random() * MELODIES.length)];
-    const beat = 0.32; // 慢板
-    let t = 0.05;
-    for (const [midi, beats] of melody) {
-      const dur = beats * beat;
-      if (midi > 0) {
-        const f = mtof(midi);
-        // 主旋律:三角波(和弦铃声主音色)
-        this.tone(f, t, dur * 0.92, "triangle", 0.16);
-        // 高八度轻微方波泛音,像老式蜂鸣器
-        this.tone(f * 2, t, dur * 0.8, "square", 0.03);
-        // 低八度铺底
-        this.tone(f / 2, t, dur * 0.95, "sine", 0.07);
-      }
-      t += dur;
-    }
+    const pool: (string | HTMLAudioElement)[] = [
+      ...this.songs.map((n) => `${MUSIC_DIR}${n}.mp3`),
+      ...this.ringFiles.filter((f): f is HTMLAudioElement => !!f),
+    ];
+    if (pool.length === 0) return;
+    let idx = Math.floor(Math.random() * pool.length);
+    if (pool.length > 1 && idx === this.lastSong) idx = (idx + 1) % pool.length;
+    this.lastSong = idx;
+    const pick = pool[idx];
+    const el = typeof pick === "string" ? new Audio(pick) : pick;
+    el.currentTime = 0;
+    el.volume = this.songVolume();
+    void el.play().catch(() => {});
+    this.currentRing = el;
   }
 
+  /** 落袋:原版"恭喜中奖"语音;若还没在放歌就开一首 */
+  playRingtone() {
+    this.play("congrats");
+    this.playWinSong();
+  }
+
+  /** 停歌(0.6 秒淡出) */
   stopRingtone() {
-    if (this.currentRing) {
-      this.currentRing.pause();
-      this.currentRing = null;
-    }
-  }
-
-  private fadeOutRing() {
     const el = this.currentRing;
     if (!el) return;
+    this.currentRing = null;
     const step = () => {
-      if (el.volume > 0.05) {
-        el.volume = Math.max(0, el.volume - 0.08);
-        window.setTimeout(step, 100);
+      if (el.volume > 0.08) {
+        el.volume = Math.max(0, el.volume - 0.12);
+        window.setTimeout(step, 60);
       } else {
         el.pause();
-        if (this.currentRing === el) this.currentRing = null;
       }
     };
     step();
