@@ -97,6 +97,9 @@ app.innerHTML = `
     <button data-kind="smallSlam">小满贯</button>
     <button data-kind="train">开火车</button>
     <button data-kind="tree">送灯</button>
+    <label class="debug-slider">胜率 <span id="winRateVal"></span>
+      <input type="range" id="winRate" min="0" max="100" step="5">
+    </label>
   </div>
 </div>`;
 
@@ -250,6 +253,19 @@ const game = new Game(audio, {
 
 creditSeg.update(game.credit);
 counterSeg.update("00");
+
+// ── 胜率滑杆 ──
+const winRateInput = document.getElementById("winRate") as HTMLInputElement;
+const winRateVal = document.getElementById("winRateVal")!;
+function showWinRate() {
+  winRateVal.textContent = `${Math.round(game.winRate * 100)}%`;
+}
+winRateInput.value = String(Math.round(game.winRate * 100));
+showWinRate();
+winRateInput.addEventListener("input", () => {
+  game.setWinRate(Number(winRateInput.value) / 100);
+  showWinRate();
+});
 
 // ── 交互 ──
 let unlocked = false;

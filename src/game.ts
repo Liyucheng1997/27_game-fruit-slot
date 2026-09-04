@@ -27,15 +27,18 @@ export interface GameEvents {
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-function weightedPick(): number {
-  const total = CELLS.reduce((s, c) => s + c.weight, 0);
+/** 在给定格子集合里按权重随机(默认全部 24 格) */
+function weightedPick(candidates: number[] = CELLS.map((_, i) => i)): number {
+  const total = candidates.reduce((s, i) => s + CELLS[i].weight, 0);
   let r = Math.random() * total;
-  for (let i = 0; i < CELLS.length; i++) {
+  for (const i of candidates) {
     r -= CELLS[i].weight;
     if (r <= 0) return i;
   }
-  return CELLS.length - 1;
+  return candidates[candidates.length - 1];
 }
+
+const WIN_RATE_KEY = "fruit-slot-win-rate";
 
 export class Game {
   credit = INITIAL_CREDIT;
@@ -49,6 +52,27 @@ export class Game {
   lightIndex = 0;
   /** 调试:下一局强制触发的玩法 */
   private forced: SpecialKind | "tree" | null = null;
+  /** 胜率 0~1:每把有这么大概率把落点限定在押了注的格子(含送灯)里;特殊玩法概率也按它放大 */
+  winRate = (() => {
+    const v = Number(localStorage.getItem(WIN_RATE_KEY));
+    return Number.isFinite(v) && v > 0 ? Math.min(1, v) : 0.5;
+  })();
+
+  setWinRate(v: number) {
+    this.winRate = Math.max(0, Math.min(1, v));
+    localStorage.setItem(WIN_RATE_KEY, String(this.winRate));
+  }
+
+  /** 按胜率选落点 */
+  private pickTarget(): number {
+    if (Math.random() < this.winRate) {
+      const good = CELLS.map((c, i) => ({ c, i }))
+        .filter(({ c }) => c.sym === "tree" || this.bets[c.sym] > 0)
+        .map(({ i }) => i);
+      if (good.length > 0) return weightedPick(good);
+    }
+    return weightedPick();
+  }
 
   constructor(
     private audio: AudioEngine,
@@ -189,9 +213,11 @@ export class Game {
     if (forced && forced !== "tree") {
       special = forced;
     } else if (!forced) {
+      // 特殊玩法概率随胜率放大:胜率 0 → 0.2 倍,0.5 → 1 倍,1 → 3 倍
+      const boost = this.winRate < 0.5 ? 0.2 + 1.6 * this.winRate : 1 + 4 * (this.winRate - 0.5);
       let roll = Math.random();
       for (const k of Object.keys(SPECIAL_CHANCE) as SpecialKind[]) {
-        roll -= SPECIAL_CHANCE[k];
+        roll -= SPECIAL_CHANCE[k] * boost;
         if (roll < 0) {
           special = k;
           break;
@@ -204,8 +230,8 @@ export class Game {
     else if (special === "train") await this.runTrain();
     else if (special) await this.runCellList(special);
     else {
-      let target = forced === "tree" ? CELLS.findIndex((c) => c.sym === "tree") : weightedPick();
-      if (target < 0) target = weightedPick();
+      let target = forced === "tree" ? CELLS.findIndex((c) => c.sym === "tree") : this.pickTarget();
+      if (target < 0) target = this.pickTarget();
       await this.spinTo(target, 3);
       await this.settleCell(target);
       // 送灯:落在树上
@@ -417,9 +443,9 @@ export class Game {
     this.ev.onMessage(`送灯 x${times}!`, true);
     await sleep(900);
     for (let i = 0; i < times; i++) {
-      let target = weightedPick();
+      let target = this.pickTarget();
       // 送灯不再送灯,避免套娃
-      while (CELLS[target].sym === "tree") target = weightedPick();
+      while (CELLS[target].sym === "tree") target = this.pickTarget();
       await this.dashTo(target, 1);
       await this.settleCell(target);
     }
