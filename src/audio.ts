@@ -159,10 +159,8 @@ export class AudioEngine {
     this.spinLoop = this.play("spin_mid", 1, true, 1.65);
   }
 
-  /** 跑灯进入减速段:叠一段"跑动_结束",循环继续到落点 */
-  spinSlow() {
-    this.play("spin_end");
-  }
+  /** 跑灯进入减速段:不再叠加任何音("跑动_结束"开头与"跑动_开始"同旋律,会听成重复),循环继续到落点 */
+  spinSlow() {}
 
   spinStop() {
     if (this.spinLoop) {
