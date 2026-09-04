@@ -66,7 +66,7 @@ export const CELLS: CellDef[] = [
   { icon: "melon", sym: "melon", mult: 1, weight: 26 },
   // ── 右列 ──
   { icon: "melon2", sym: "melon", mult: 3, tag: "x3", weight: 3 },
-  { icon: "tree", sym: "tree", mult: 1, weight: 12 },
+  { icon: "tree", sym: "tree", mult: 1, weight: 20 },
   { icon: "orange3", sym: "orange", mult: 3, tag: "x3", weight: 4 },
   // ── 底行(顺时针即右→左) ──
   { icon: "orange", sym: "orange", mult: 1, weight: 65 },
@@ -80,7 +80,7 @@ export const CELLS: CellDef[] = [
   { icon: "star", sym: "star", mult: 1, weight: 10 },
   // ── 左列(下→上) ──
   { icon: "star2", sym: "star", mult: 3, tag: "x3", weight: 2 },
-  { icon: "tree", sym: "tree", mult: 1, weight: 12 },
+  { icon: "tree", sym: "tree", mult: 1, weight: 20 },
   { icon: "apple", sym: "apple", mult: 1, weight: 200 },
 ];
 
@@ -91,16 +91,24 @@ export const INITIAL_CREDIT = 500;
 export const MAX_BET_PER_SYMBOL = 99;
 
 export type SpecialKind = "grandSlam" | "bigThree" | "bigFour" | "smallThree" | "smallSlam" | "train";
+/** 转到树以后的结果:吞灯 / 送灯(免费再开) / 各种特殊玩法 */
+export type TreeOutcome = "eat" | "freeSpins" | SpecialKind;
 
-/** 特殊玩法触发概率(每次开奖前判定一次,依次累加判定) */
-export const SPECIAL_CHANCE: Record<SpecialKind, number> = {
-  grandSlam: 0.004, // 大满贯:8 个符号各开最高倍格
-  bigThree: 0.008, // 大三元:三色 BAR 依次开出
-  bigFour: 0.008, // 大四喜:铃铛/西瓜/橙子/芒果四个 x3 格
-  smallThree: 0.012, // 小三元:双星 x3 / 77 x3 / 双铃 x3
-  smallSlam: 0.008, // 小满贯:8 个符号各开一个 x1 格
-  train: 0.016, // 开火车:灯连跑,一路连开
+/** 转到树且没被吞灯时,各结果的相对权重 */
+export const TREE_OUTCOME_WEIGHT: Record<Exclude<TreeOutcome, "eat">, number> = {
+  freeSpins: 40, // 送灯:免费再开 2~5 次
+  train: 20, // 开火车:灯连跑,一路连开
+  smallThree: 12, // 小三元:双星 x3 / 77 x3 / 双铃 x3
+  bigFour: 8, // 大四喜:铃铛/西瓜/橙子/芒果四个 x3 格
+  bigThree: 8, // 大三元:三色 BAR 依次开出
+  smallSlam: 6, // 小满贯:8 个符号各开一个普通格
+  grandSlam: 3, // 大满贯:8 个符号各开最高倍格
 };
+
+/** 吞灯概率:胜率 0 → 0.5,胜率 0.5 → 0.3,胜率 1 → 0.1 */
+export function eatChance(winRate: number): number {
+  return 0.5 - 0.4 * winRate;
+}
 
 /** 各特殊玩法要开出的格子(icon 名,见 CELLS) */
 export const SPECIAL_CELLS: Partial<Record<SpecialKind, string[]>> = {

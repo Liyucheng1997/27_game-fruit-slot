@@ -218,9 +218,15 @@ export class AudioEngine {
     this.play(map[kind]);
   }
 
-  /** 送灯 */
-  treeBonus() {
+  /** 吞灯:原版"吃灯"音 + "真可惜啊" */
+  treeEat() {
     this.play("tree");
+    this.play("gamble_lose2", 1, false, 0.9);
+  }
+
+  /** 送灯:撒铃 */
+  treeGive() {
+    this.play("allbet");
   }
 
   /** 比倍开始:高音滚动 */

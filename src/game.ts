@@ -5,9 +5,11 @@ import {
   MAX_BET_PER_SYMBOL,
   ODDS,
   SPECIAL_CELLS,
-  SPECIAL_CHANCE,
   TREE_BONUS_SPINS,
+  TREE_OUTCOME_WEIGHT,
+  eatChance,
   type SpecialKind,
+  type TreeOutcome,
   type SymbolId,
 } from "./config";
 import type { AudioEngine } from "./audio";
@@ -50,8 +52,8 @@ export class Game {
   lastBets: Record<SymbolId, number> | null = null;
   phase: Phase = "idle";
   lightIndex = 0;
-  /** 调试:下一局强制触发的玩法 */
-  private forced: SpecialKind | "tree" | null = null;
+  /** 调试:下一局强制转到树,并强制树的结果 */
+  private forced: TreeOutcome | null = null;
   /** 胜率 0~1:每把有这么大概率把落点限定在押了注的格子(含送灯)里;特殊玩法概率也按它放大 */
   winRate = (() => {
     const v = Number(localStorage.getItem(WIN_RATE_KEY));
@@ -206,45 +208,22 @@ export class Game {
     this.lastBets = { ...this.bets };
     this.setPhase("spinning");
 
-    // 特殊玩法判定(调试强制优先)
-    let special: SpecialKind | null = null;
+    // 先正常转;转到树才有后戏(吞灯 / 送灯 / 特殊玩法)
     const forced = this.forced;
     this.forced = null;
-    if (forced && forced !== "tree") {
-      special = forced;
-    } else if (!forced) {
-      // 特殊玩法概率随胜率放大:胜率 0 → 0.2 倍,0.5 → 1 倍,1 → 3 倍
-      const boost = this.winRate < 0.5 ? 0.2 + 1.6 * this.winRate : 1 + 4 * (this.winRate - 0.5);
-      let roll = Math.random();
-      for (const k of Object.keys(SPECIAL_CHANCE) as SpecialKind[]) {
-        roll -= SPECIAL_CHANCE[k] * boost;
-        if (roll < 0) {
-          special = k;
-          break;
-        }
-      }
-    }
-
-    if (special === "grandSlam") await this.runGrandSlam();
-    else if (special === "smallSlam") await this.runSmallSlam();
-    else if (special === "train") await this.runTrain();
-    else if (special) await this.runCellList(special);
-    else {
-      let target = forced === "tree" ? CELLS.findIndex((c) => c.sym === "tree") : this.pickTarget();
-      if (target < 0) target = this.pickTarget();
-      await this.spinTo(target, 3);
-      await this.settleCell(target);
-      // 送灯:落在树上
-      if (CELLS[target].sym === "tree") {
-        await this.runTreeBonus();
-      }
+    let target = forced ? CELLS.findIndex((c) => c.sym === "tree") : this.pickTarget();
+    if (target < 0) target = this.pickTarget();
+    await this.spinTo(target, 3);
+    await this.settleCell(target);
+    if (CELLS[target].sym === "tree") {
+      await this.runTree(forced);
     }
 
     this.finishRound();
   }
 
-  /** 调试:强制下一局玩法并立刻开始(没押注就自动全押 +1) */
-  debugTrigger(kind: SpecialKind | "tree") {
+  /** 调试:下一局强制转到树并指定结果,立刻开始(没押注就自动全押 +1) */
+  debugTrigger(kind: TreeOutcome) {
     if (this.phase !== "idle" && this.phase !== "settle") return;
     if (this.phase === "settle") this.collectWin(false);
     if (this.totalBet() === 0) this.allPlusOne();
@@ -316,9 +295,7 @@ export class Game {
     const cell = CELLS[index];
     if (cell.sym === "tree") {
       this.ev.onCellWin(index);
-      this.audio.treeBonus();
-      this.ev.onMessage("送灯!", true);
-      await sleep(900);
+      await sleep(600);
       return;
     }
     const bet = this.bets[cell.sym];
@@ -436,8 +413,42 @@ export class Game {
     this.audio.winFanfare();
   }
 
+  /** 转到树:先判吞灯,没吞就抽一个结果 */
+  private async runTree(forced: TreeOutcome | null) {
+    let outcome: TreeOutcome;
+    if (forced) outcome = forced;
+    else if (Math.random() < eatChance(this.winRate)) outcome = "eat";
+    else {
+      const entries = Object.entries(TREE_OUTCOME_WEIGHT) as [Exclude<TreeOutcome, "eat">, number][];
+      let r = Math.random() * entries.reduce((s, [, w]) => s + w, 0);
+      outcome = entries[entries.length - 1][0];
+      for (const [k, w] of entries) {
+        r -= w;
+        if (r < 0) {
+          outcome = k;
+          break;
+        }
+      }
+    }
+    if (outcome === "eat") {
+      this.setPhase("special");
+      this.audio.treeEat();
+      this.ev.onMessage("吞灯!", true);
+      await sleep(1600);
+      return;
+    }
+    this.audio.treeGive();
+    await sleep(500);
+    if (outcome === "freeSpins") await this.runTreeBonus();
+    else if (outcome === "grandSlam") await this.runGrandSlam();
+    else if (outcome === "smallSlam") await this.runSmallSlam();
+    else if (outcome === "train") await this.runTrain();
+    else await this.runCellList(outcome);
+  }
+
   /** 送灯:免费再开 2~5 次 */
   private async runTreeBonus() {
+    this.setPhase("special");
     const [lo, hi] = TREE_BONUS_SPINS;
     const times = lo + Math.floor(Math.random() * (hi - lo + 1));
     this.ev.onMessage(`送灯 x${times}!`, true);

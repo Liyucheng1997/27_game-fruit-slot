@@ -1,5 +1,5 @@
 import "./styles.css";
-import { BETS, CELLS, type SpecialKind, type SymbolId } from "./config";
+import { BETS, CELLS, type SymbolId, type TreeOutcome } from "./config";
 import { createSegDisplay } from "./sevenseg";
 import { AudioEngine } from "./audio";
 import { Game, type Phase } from "./game";
@@ -96,7 +96,8 @@ app.innerHTML = `
     <button data-kind="smallThree">小三元</button>
     <button data-kind="smallSlam">小满贯</button>
     <button data-kind="train">开火车</button>
-    <button data-kind="tree">送灯</button>
+    <button data-kind="freeSpins">送灯</button>
+    <button data-kind="eat">吞灯</button>
     <label class="debug-slider">胜率 <span id="winRateVal"></span>
       <input type="range" id="winRate" min="0" max="100" step="5">
     </label>
@@ -122,7 +123,7 @@ LAMP_POS.forEach(([x, y], i) => {
 document.getElementById("debugPanel")!.addEventListener("click", (e) => {
   const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-kind]");
   if (!btn) return;
-  game.debugTrigger(btn.dataset.kind as SpecialKind | "tree");
+  game.debugTrigger(btn.dataset.kind as TreeOutcome);
 });
 
 // ── 生成 24 格跑灯罩 ──
