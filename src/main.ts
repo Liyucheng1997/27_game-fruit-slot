@@ -1,4 +1,6 @@
+import { Arcade, screen } from "./arcade";
 import "./styles.css";
+import "./mobile.css";
 import { BETS, CELLS, type SymbolId, type TreeOutcome } from "./config";
 import { createSegDisplay } from "./sevenseg";
 import { AudioEngine } from "./audio";
@@ -57,6 +59,12 @@ function imgBtn(id: string, name: string, x: number, y: number, w: number, h: nu
 
 // ── DOM 结构 ──
 app.innerHTML = `
+<div class="scores">
+  <div>积分<strong id="mobileCredit"></strong><button id="topUp" aria-label="上分 100">+100</button></div>
+  <div>本局押分<strong id="mobileStake">0</strong></div>
+  <div>待领取<strong id="mobileWin">0</strong></div>
+</div>
+<div id="playfield">
 <div id="stage" style="width:${MACHINE_W}px;height:${MACHINE_H}px">
   <img id="machineBg" src="${IMG}SlotMachine.png" alt="街机水果机" draggable="false">
 
@@ -65,14 +73,12 @@ app.innerHTML = `
   <button class="hit" id="creditBtn" title="上分 +100" style="left:185px;top:140px;width:140px;height:72px"></button>
   <button class="hit" id="winBtn" title="领奖落袋" style="left:1178px;top:140px;width:140px;height:72px"></button>
 
-  <div class="led" id="winSeg" style="left:378px;top:152px;width:312px;height:46px"></div>
-  <div class="led" id="creditSeg" style="left:811px;top:152px;width:312px;height:46px"></div>
+  <div class="led" id="winSeg" style="left:811px;top:152px;width:312px;height:46px"></div>
+  <div class="led" id="creditSeg" style="left:378px;top:152px;width:312px;height:46px"></div>
 
-  <div class="screen-overlay" id="screenOverlay">
-    <div class="msg-line" id="msgLine"></div>
-    <div class="announce" id="announce"></div>
-  </div>
-  <div class="led counter" id="counterSeg" style="left:668px;top:701px;width:160px;height:50px"></div>
+  <div class="marquee">★ 水果派对 ★</div>
+  <div class="screen-overlay" id="screenOverlay">${screen}</div>
+  <div class="msg-line" id="msgLine" role="status"></div>
 
   <div id="rateRow"></div>
   <div id="betRow"></div>
@@ -84,12 +90,29 @@ app.innerHTML = `
   ${imgBtn("highBtn", "BigButton", 1011, 1306, 174, 64, "比倍:猜 8~13")}
   ${imgBtn("allBtn", "AllButton", 1250, 1250, 152, 116, "全押 +1")}
 
-  <button class="sound-btn" id="soundBtn" title="音量">🔊</button>
-
   <div id="lamps"></div>
-
-  <div id="debugPanel">
-    <div class="debug-title">调试</div>
+  <div id="effects" aria-hidden="true"></div>
+</div>
+</div>
+<div class="touch-deck">
+  <div class="bet-guide">
+    <span id="touchHint" aria-live="polite"></span>
+    <button id="touchRepeat" disabled>↻ 复押</button>
+  </div>
+  <div class="touch-actions">
+    <button id="touchLeft"></button>
+    <button id="touchGo"></button>
+    <button id="touchRight"></button>
+  </div>
+</div>
+<div class="tools">
+  <div class="mobile-title">水果派对</div>
+  <button id="specialBtn" aria-expanded="false" aria-controls="debugPanel">特殊玩法 ▾</button>
+  <button id="motionBtn">全动效</button>
+  <button id="soundBtn" title="音量">音量 60%</button>
+  <div id="debugPanel" hidden>
+    <div class="debug-title">指定本局玩法</div>
+    <small>未押分时自动全押 8 分</small>
     <button data-kind="grandSlam">大满贯</button>
     <button data-kind="bigThree">大三元</button>
     <button data-kind="bigFour">大四喜</button>
@@ -98,7 +121,7 @@ app.innerHTML = `
     <button data-kind="train">开火车</button>
     <button data-kind="freeSpins">送灯</button>
     <button data-kind="eat">吞灯</button>
-    <label class="debug-slider">胜率 <span id="winRateVal"></span>
+    <label class="debug-slider">命中偏好 <span id="winRateVal"></span>
       <input type="range" id="winRate" min="0" max="100" step="5">
     </label>
   </div>
@@ -120,9 +143,20 @@ LAMP_POS.forEach(([x, y], i) => {
 });
 
 // ── 调试面板 ──
-document.getElementById("debugPanel")!.addEventListener("click", (e) => {
+const panel = document.getElementById("debugPanel")!;
+const specialBtn = document.getElementById("specialBtn")!;
+function togglePanel(open: boolean) {
+  panel.hidden = !open;
+  specialBtn.setAttribute("aria-expanded", String(open));
+}
+specialBtn.onclick = () => togglePanel(panel.hidden);
+document.addEventListener("pointerdown", e => {
+  if (!(e.target as Element).closest(".tools")) togglePanel(false);
+});
+panel.addEventListener("click", (e) => {
   const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-kind]");
   if (!btn) return;
+  togglePanel(false);
   game.debugTrigger(btn.dataset.kind as TreeOutcome);
 });
 
@@ -166,6 +200,7 @@ BETS.forEach((b, i) => {
   pod.style.left = `${181 + i * 143}px`;
   pod.style.top = `1008px`;
   pod.innerHTML = `
+    <span class="odds">×${b.odds}</span>
     <div class="bet-seg"></div>
     <img class="bet-pill" src="${IMG}${PILL_IMG[b.id]}.png" alt="${b.name}" draggable="false">`;
   betRow.appendChild(pod);
@@ -182,16 +217,20 @@ BETS.forEach((b, i) => {
 // ── LED 屏 ──
 const winSeg = createSegDisplay(document.getElementById("winSeg")!, { digits: 6, color: "#4df0cf" });
 const creditSeg = createSegDisplay(document.getElementById("creditSeg")!, { digits: 6, color: "#4df0cf" });
-const counterSeg = createSegDisplay(document.getElementById("counterSeg")!, {
-  digits: 2,
-  color: "#ffb63a",
-  dimColor: "rgba(255,180,60,0.08)",
-});
 
 // ── 游戏实例 ──
 const audio = new AudioEngine();
+const mobileCredit = document.getElementById("mobileCredit")!;
+const mobileWin = document.getElementById("mobileWin")!;
+const mobileStake = document.getElementById("mobileStake")!;
+const repeat = document.getElementById("touchRepeat") as HTMLButtonElement;
+function updateMobileStake() {
+  const amount = Object.values(game.bets).reduce((a, b) => a + b, 0);
+  mobileStake.textContent = String(game.phase === "idle" ? amount : game.stake);
+  repeat.disabled = !game.lastBets || amount > 0 || game.phase !== "idle";
+}
 const msgLine = document.getElementById("msgLine")!;
-const announce = document.getElementById("announce")!;
+let arcade: Arcade;
 let msgTimer = 0;
 
 const game = new Game(audio, {
@@ -203,36 +242,43 @@ const game = new Game(audio, {
       if (t >= 0) el.classList.add(`trail-${t + 1}`);
     });
   },
-  onCellWin(index) {
-    const el = cellEls[index];
-    el.classList.remove("win-flash");
-    void el.offsetWidth; // 重启动画
-    el.classList.add("win-flash");
+  onLand(index, prize, hits) {
+    arcade.land(index, prize, hits);
+  },
+  onBrake() {
+    arcade.brake();
+  },
+  onCollect(amount) {
+    arcade.collect(amount);
   },
   onCredit(v) {
     creditSeg.update(v);
+    mobileCredit.textContent = String(v);
   },
   onWin(v) {
     winSeg.update(v);
+    mobileWin.textContent = String(v);
+    arcade.count(v);
   },
   onBets(bets) {
+    msgLine.classList.remove("visible");
+    updateMobileStake();
+    arcade.bets(bets);
     BETS.forEach((b, i) => {
       betSegs[i].update(bets[b.id]);
       podEls[i].classList.toggle("has-bet", bets[b.id] > 0);
+      podEls[i].setAttribute("aria-label", `${b.name}，${b.odds} 倍，已押 ${bets[b.id]} 分`);
     });
     for (const r of rateEls) {
       r.img.src = `${IMG}${r.name}_${bets[r.sym] > 0 ? "On" : "Off"}.png`;
     }
   },
   onCenter(v) {
-    counterSeg.update(v);
+    arcade.roll(v);
   },
   onMessage(text, big) {
     if (big) {
-      announce.textContent = text;
-      announce.classList.remove("show");
-      void announce.offsetWidth;
-      announce.classList.add("show");
+      arcade.message(text);
     } else {
       msgLine.textContent = text;
       msgLine.classList.toggle("visible", !!text);
@@ -243,8 +289,13 @@ const game = new Game(audio, {
     }
   },
   onPhase(phase: Phase) {
+    msgLine.classList.remove("visible");
+    updateMobileStake();
+    arcade.phase(phase);
+    togglePanel(false);
+    specialBtn.toggleAttribute("disabled", phase !== "idle" && phase !== "settle");
     lampsHost.classList.toggle("fast", phase === "spinning" || phase === "special");
-    lampsHost.classList.toggle("party", phase === "settle" || phase === "gamble");
+    lampsHost.classList.toggle("party", phase === "settle" && game.win > game.stake);
     const gambleOn = phase === "settle";
     document.getElementById("goBtn")!.classList.toggle("glow", gambleOn);
     document.getElementById("lowBtn")!.classList.toggle("glow", gambleOn);
@@ -253,7 +304,10 @@ const game = new Game(audio, {
 });
 
 creditSeg.update(game.credit);
-counterSeg.update("00");
+mobileCredit.textContent = String(game.credit);
+repeat.onclick = () => game.rebet();
+document.getElementById("topUp")!.onclick = () => game.addCredit(100);
+arcade = new Arcade(game, audio, cellEls, podEls);
 
 // ── 胜率滑杆 ──
 const winRateInput = document.getElementById("winRate") as HTMLInputElement;
@@ -270,13 +324,13 @@ winRateInput.addEventListener("input", () => {
 
 // ── 交互 ──
 let unlocked = false;
-function unlock() {
+function unlock(e: Event) {
   if (unlocked) return;
   unlocked = true;
   audio.unlock();
-  audio.startMusic();
+  if (!(e.target as Element).closest?.(".tools, #cells, #goBtn")) audio.startMusic();
 }
-document.addEventListener("pointerdown", unlock, { once: true });
+document.addEventListener("pointerdown", unlock, { once: true, capture: true });
 document.addEventListener("keydown", unlock, { once: true });
 
 // 押注:点按 +1,长按连加
@@ -286,7 +340,7 @@ podEls.forEach((pod, i) => {
   const id = BETS[i].id as SymbolId;
   pod.addEventListener("pointerdown", (e) => {
     e.preventDefault();
-    game.addBet(id);
+    if (!game.addBet(id)) return;
     holdTimer = window.setTimeout(() => {
       repeatTimer = window.setInterval(() => {
         if (!game.addBet(id)) window.clearInterval(repeatTimer);
@@ -297,8 +351,13 @@ podEls.forEach((pod, i) => {
     window.clearTimeout(holdTimer);
     window.clearInterval(repeatTimer);
   };
+  pod.addEventListener("pointercancel", stop);
   pod.addEventListener("pointerup", stop);
   pod.addEventListener("pointerleave", stop);
+  window.addEventListener("blur", stop);
+  pod.addEventListener("click", e => {
+    if (e.detail === 0) game.addBet(id);
+  });
 });
 
 // 图片按钮的按下/松开声
@@ -322,11 +381,13 @@ let volIdx = -1;
 soundBtn.addEventListener("click", () => {
   volIdx = (volIdx + 1) % volumes.length;
   audio.setVolume(volumes[volIdx]);
-  soundBtn.textContent = volumes[volIdx] === 0 ? "🔇" : volumes[volIdx] < 0.5 ? "🔉" : "🔊";
+  soundBtn.textContent = volumes[volIdx] ? `音量 ${Math.round(volumes[volIdx]*100)}%` : "静音";
 });
 
 // 键盘:空格 GO,A 全押,C 退注,R 复押,1~8 押注,←→ 比倍
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") togglePanel(false);
+  if (e.target instanceof HTMLInputElement || e.altKey || e.ctrlKey || e.metaKey) return;
   if (e.repeat) return;
   switch (e.key) {
     case " ":
@@ -358,21 +419,36 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-// ── 自适应缩放:整机等比缩放到视口 ──
+// 手机上只缩放棋盘，原来的水果键移到独立操作区，旋转时保留同一局。
 const stage = document.getElementById("stage")!;
+const playfield = document.getElementById("playfield")!;
+const actions = document.querySelector(".touch-actions")!;
+const mobile = matchMedia("(max-width: 700px), (max-height: 540px) and (max-width: 1100px), (pointer: coarse) and (max-width: 1024px)");
+function layout() {
+  app.classList.toggle("mobile", mobile.matches);
+  if (mobile.matches) {
+    actions.before(betRow);
+    document.getElementById("touchHint")!.before(msgLine);
+  } else {
+    stage.append(betRow, msgLine);
+  }
+  fit();
+}
 function fit() {
-  const vw = Math.max(window.innerWidth, document.documentElement.clientWidth || 0);
-  const vh = Math.max(window.innerHeight, document.documentElement.clientHeight || 0);
-  if (vw === 0 || vh === 0) {
-    window.setTimeout(fit, 120);
+  const {clientWidth: vw, clientHeight: vh} = playfield;
+  if (!vw || !vh) return;
+  if (mobile.matches) {
+    const scale = Math.min(vw / 1100, vh / 634);
+    stage.style.transform = `scale(${scale}) translate(-50%, -611px)`;
     return;
   }
-  const scale = Math.min((vw - 16) / (MACHINE_W + 380), (vh - 8) / MACHINE_H);
+  const narrow = window.matchMedia("(max-aspect-ratio: 8/5), (max-width: 1000px)").matches;
+  const scale = Math.min((vw - 4) / MACHINE_W, (vh - (narrow ? 58 : 8)) / MACHINE_H);
   stage.style.transform = `scale(${scale}) translate(-50%, -50%)`;
 }
-window.addEventListener("resize", fit);
-window.addEventListener("load", fit);
-fit();
+mobile.addEventListener("change", layout);
+new ResizeObserver(fit).observe(playfield);
+layout();
 
 // 开发调试:控制台可用 __game 直接操作
 if (import.meta.env.DEV) {

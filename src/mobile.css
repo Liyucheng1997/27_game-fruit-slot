@@ -1,0 +1,297 @@
+#playfield { position: absolute; inset: 0; }
+.touch-deck, .scores, .mobile-title, .odds { display: none; }
+
+#app.mobile {
+  --side: clamp(8px, 3vw, 18px);
+  --gap: clamp(6px, 1.5dvh, 16px);
+  --pad: clamp(6px, 1.8dvh, 20px);
+  height: 100dvh;
+  display: grid;
+  padding: calc(env(safe-area-inset-top) + var(--pad))
+           calc(env(safe-area-inset-right) + var(--side))
+           calc(env(safe-area-inset-bottom) + var(--pad) + 5px)
+           calc(env(safe-area-inset-left) + var(--side));
+  grid-template-areas: "tools" "scores" "board" "deck";
+  grid-template-columns: minmax(0, 620px);
+  grid-template-rows: 44px clamp(54px, 9dvh, 86px) minmax(0, 1fr) min(39dvh, 380px);
+  justify-content: center;
+  gap: var(--gap);
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  overscroll-behavior: none;
+}
+#app.mobile::before {
+  background: linear-gradient(180deg, #0d092a99 0%, #21145333 35%, #190e46b8 61%, #0c0829df);
+  z-index: -1;
+}
+.mobile .tools {
+  grid-area: tools;
+  position: relative;
+  inset: auto;
+  transform: none;
+  width: 100%;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
+  z-index: 4;
+}
+.mobile .mobile-title {
+  display: block;
+  flex: 1;
+  white-space: nowrap;
+  font: italic 1000 clamp(18px, 5.7vw, 28px)/1.2 "Microsoft YaHei", sans-serif;
+  color: #fff6a1;
+  letter-spacing: 1px;
+  text-shadow: 0 2px #f07e23, 0 4px #ac236f, 0 0 16px #fc549ba6;
+}
+.mobile .tools button {
+  min-height: 40px;
+  font-size: clamp(12px, 3.3vw, 15px);
+  padding: 6px clamp(6px, 2vw, 14px);
+}
+.mobile #specialBtn { width: auto; }
+.mobile #debugPanel:not([hidden]) {
+  right: 0;
+  top: calc(100% + 5px);
+  width: min(100%, 340px);
+  max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 85px);
+}
+.mobile .scores {
+  grid-area: scores;
+  display: grid;
+  grid-template-columns: 1.6fr 1fr 1fr;
+  align-items: center;
+  border-radius: 15px;
+  background: linear-gradient(#1b1446, #0c092e);
+  border: 1px solid #7765c9;
+  box-shadow: inset 0 2px #b992ff38, 0 4px 0 #100929;
+}
+.scores > div {
+  position: relative;
+  color: #c4b8ec;
+  text-align: center;
+  font-weight: 700;
+  font-size: clamp(12px, 3.3vw, 16px);
+}
+.scores > div + div { border-left: 1px solid #584991; }
+.scores > div:first-child { padding-right: 47px; }
+.scores strong {
+  display: block;
+  margin-top: 2px;
+  font: 900 clamp(19px, 5.4vw, 30px)/1.05 Consolas, monospace;
+  letter-spacing: -0.5px;
+  color: #6affec;
+  text-shadow: 0 0 12px #00e9ff61;
+}
+#mobileStake { color: #e4caff; }
+#mobileWin { color: #ffe579; text-shadow: 0 0 11px #ff98308c; }
+#topUp {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #71fff0;
+  font-size: 13px;
+  font-weight: 900;
+  height: 42px;
+  width: 46px;
+  background: #193952;
+  border: 1px solid #309aaf;
+  border-radius: 10px;
+}
+#topUp:active { background: #277391; }
+
+/* 保留底图中 24 格棋盘，裁切范围与 fit 中的缩放中心一致。 */
+.mobile #playfield {
+  grid-area: board;
+  position: relative;
+  min-height: 0;
+  margin-inline: -5px;
+  pointer-events: none;
+  z-index: 1;
+}
+.mobile #stage { top: 50%; }
+.mobile #machineBg {
+  clip-path: inset(300px 205px 518px 205px round 23px);
+  filter: none;
+}
+.mobile #stage::before {
+  content: "";
+  position: absolute;
+  inset: 294px 199px 512px;
+  border-radius: 28px;
+  background: linear-gradient(135deg, #bbaeff, #5ffaff 26%, #8173ff 56%, #f685ff);
+  box-shadow: 0 0 18px #3cdcff8c, 0 11px 0 #150846, 0 22px 45px #0f0527;
+}
+.mobile #stage :is(.hit, .img-btn, .marquee, .led, #rateRow, #lamps) { display: none; }
+.mobile #kicker { font-size: 41px; letter-spacing: 1px; white-space: nowrap; }
+.mobile #kicker::before, .mobile #kicker::after { width: 45px; margin-inline: 8px; }
+.mobile #hint { display: none; }
+.mobile #headline { top: 113px; }
+.mobile .meter-on #kicker { top: 24px; }
+.mobile .meter-on #headline { top: 72px; font-size: 143px; }
+.mobile #meter { bottom: 24px; font-size: 37px; gap: 14px; }
+.mobile #meter i { width: 13px; height: 30px; }
+.mobile #meter b { min-width: 103px; }
+.mobile .msg-line { display: none; }
+.mobile .msg-line.visible {
+  display: block;
+  transform: none;
+  font-size: inherit;
+  background: none;
+  padding: 0;
+  border: none;
+  color: #ffea91;
+}
+.bet-guide .visible + #touchHint { display: none; }
+.mobile #effects { overflow: visible; }
+
+.mobile .touch-deck {
+  grid-area: deck;
+  display: grid;
+  grid-template-rows: 42px minmax(0,1fr) clamp(48px, 8.3dvh, 80px);
+  gap: var(--gap);
+}
+.bet-guide {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-weight: 700;
+  font-size: clamp(13px, 3.65vw, 17px);
+  color: #f3edff;
+  text-shadow: 0 2px 3px #140b2e;
+}
+#touchRepeat {
+  flex: none;
+  color: #87fcff;
+  font-size: 14px;
+  background: #21154edb;
+  border: 1px solid #7664c4;
+  border-radius: 11px;
+  height: 100%;
+  padding: 0 11px;
+}
+#touchRepeat:disabled { color: #c8bde6; opacity: .7; }
+.mobile #betRow {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0,1fr));
+  grid-template-rows: repeat(2, minmax(0,1fr));
+  gap: clamp(6px, 1.2dvh, 12px) clamp(5px, 1.8vw, 12px);
+  min-height: 0;
+}
+.mobile .bet-pod {
+  position: relative;
+  inset: auto !important;
+  width: auto;
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  border-radius: 15px;
+  border: 1px solid #9375eb;
+  background: linear-gradient(#37296c, #1a1447 77%);
+  box-shadow: inset 0 2px #cebdff30, 0 4px #0c0629;
+  touch-action: none;
+}
+.mobile .odds {
+  display: block;
+  position: absolute;
+  top: 7%;
+  left: 8%;
+  font: 800 clamp(12px, 3.45vw, 17px)/1.25 system-ui, sans-serif;
+  color: #e4ddff;
+}
+.mobile .bet-seg {
+  left: auto;
+  top: 7%;
+  right: 8%;
+  height: 24%;
+  width: 32%;
+}
+.mobile .bet-pill {
+  top: 35%;
+  left: 7%;
+  width: 86%;
+  height: 59%;
+  object-fit: contain;
+  filter: drop-shadow(0 3px 2px #10072d);
+  pointer-events: none;
+}
+.mobile .bet-pod.has-bet {
+  border-color: #62fff2;
+  background: linear-gradient(#126173, #20235a 85%);
+  box-shadow: inset 0 0 0 1px #78fffc, 0 0 12px #2affea55, 0 4px #130a34;
+}
+.mobile .bet-pod:active, .touch-actions button:active, #touchRepeat:active { transform: translateY(3px); }
+.touch-actions {
+  display: grid;
+  grid-template-columns: 1fr 1.55fr 1fr;
+  gap: 9px;
+  padding-top: 3px;
+}
+.touch-actions button {
+  padding: 0 2px;
+  white-space: nowrap;
+  border: 1px solid #bca3ff;
+  border-radius: 16px;
+  background: linear-gradient(#8151dc, #47229f);
+  color: white;
+  font-weight: 900;
+  font-size: clamp(15px, 4vw, 19px);
+  box-shadow: inset 0 3px #ffffff38, 0 5px #20104a;
+}
+#touchGo {
+  background: linear-gradient(#fff8ad, #ffdb57 45%, #ffa920);
+  border-color: #fffaad;
+  font: 1000 clamp(22px,6.6vw,32px)/1 system-ui,sans-serif;
+  color: #632d0e;
+  text-shadow: 0 1px #fff3a8;
+  box-shadow: inset 0 3px #fff9c1, 0 5px #c36912, 0 0 22px #ffc34244;
+}
+.touch-actions button:disabled { opacity: .65; }
+@media (max-height: 675px) {
+  #app.mobile { --gap: 6px; --pad: 6px; }
+  .mobile .touch-deck { grid-template-rows: 36px minmax(0,1fr) 52px; }
+}
+@media (orientation: landscape) {
+  #app.mobile {
+    --gap: 7px;
+    --pad: 6px;
+    --side: 12px;
+    grid-template-areas: "tools tools" "scores deck" "board deck";
+    grid-template-columns: minmax(0, 1.4fr) minmax(250px, 1fr);
+    grid-template-rows: 40px clamp(50px, 15dvh, 68px) minmax(0,1fr);
+    column-gap: 18px;
+  }
+  .mobile .tools { justify-content: flex-end; gap: 10px; }
+  .mobile .mobile-title { font-size: 23px; }
+  .mobile .scores > div { font-size: 12px; }
+  .mobile .scores strong { font-size: 19px; }
+  .mobile .touch-deck { grid-template-rows: 38px minmax(0,1fr) clamp(48px, 14dvh, 66px); }
+  .mobile .bet-guide { font-size: 13px; }
+  .mobile .odds { font-size: 13px; }
+  #touchGo { font-size: 23px; }
+  .touch-actions button { font-size: 15px; }
+}
+@media (max-width: 600px) and (orientation: landscape) {
+  .touch-actions button { font-size: 13px; }
+  .mobile .bet-guide { font-size: 12px; }
+  .mobile #touchRepeat { padding: 0 6px; }
+}
+@media (max-width: 350px) {
+  .mobile .mobile-title { font-size: 17px; }
+  .mobile .tools button { padding-inline: 5px; }
+}
+@media (max-height: 540px) and (orientation: portrait) {
+  #app.mobile { grid-template-rows: 40px 50px minmax(0, 1fr) 42dvh; }
+  .mobile .odds { font-size: 11px; top: 3%; }
+  .mobile .bet-pill { top: 37%; }
+}
+@media (orientation: landscape) and (min-height: 490px) {
+  #app.mobile {
+    grid-template-rows: 44px 68px minmax(0, min(34vw, 360px));
+    align-content: center;
+    --gap: 12px;
+  }
+}

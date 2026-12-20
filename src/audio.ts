@@ -45,6 +45,8 @@ export class AudioEngine {
   private currentRing: HTMLAudioElement | null = null;
   private trainLoop: Handle | null = null;
   private spinLoop: Handle | null = null;
+  private intro?: Handle;
+  private spinIntro?: Handle;
   private lastTick = 0;
   volume = 0.6;
 
@@ -149,20 +151,52 @@ export class AudioEngine {
     const now = performance.now();
     if (now - this.lastTick < 35) return;
     this.lastTick = now;
-    this.play("tick", 0.9);
+    this.play("tick", 0.55);
   }
 
   /** 跑灯开始:"跑动_开始"(1.7s)接上循环的"跑动_中",直到落点 */
   spinStart() {
+    this.intro?.stop();
     this.spinStop();
-    this.play("spin_start");
-    this.spinLoop = this.play("spin_mid", 1, true, 1.65);
+    this.spinIntro = this.play("spin_start", 0.8);
+    this.spinLoop = this.play("spin_mid", 0.8, true, 1.65);
   }
 
-  /** 跑灯进入减速段:不再叠加任何音("跑动_结束"开头与"跑动_开始"同旋律,会听成重复),循环继续到落点 */
-  spinSlow() {}
+  private tone(hz: number, endHz: number, duration: number, volume: number, delay = 0) {
+    if (!this.ctx || !this.master) return;
+    const start = this.ctx.currentTime + delay;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.frequency.setValueAtTime(hz, start);
+    osc.frequency.exponentialRampToValueAtTime(endHz, start + duration);
+    gain.gain.setValueAtTime(0, start);
+    gain.gain.linearRampToValueAtTime(volume, start + 0.007);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+    osc.connect(gain).connect(this.master);
+    osc.start(start);
+    osc.stop(start + duration);
+  }
+
+  brake() {
+    this.spinStop();
+    this.tone(620, 65, 0.24, 0.35);
+  }
+
+  /** 轻触水果的五声音阶，整圈时回到高八度。 */
+  chime(step: number, delay = 0) {
+    const note = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24][step % 11];
+    const hz = 329.63 * 2 ** (note / 12);
+    this.tone(hz, hz, 0.41, 0.22, delay);
+    this.tone(2 * hz, 2 * hz, 0.12, 0.07, delay);
+    this.tone(245, 72, 0.09, 0.17, delay);
+  }
+
+  flourish() {
+    [0, 2, 3, 5, 7, 8, 10].forEach((note, i) => this.chime(note, i * 0.065));
+  }
 
   spinStop() {
+    this.spinIntro?.stop();
     if (this.spinLoop) {
       this.spinLoop.stop();
       this.spinLoop = null;
@@ -187,12 +221,13 @@ export class AudioEngine {
   /** 落点定格 */
   land() {
     this.spinStop();
+    this.tone(156, 42, 0.23, 0.48);
     this.play("land");
   }
 
   /** 计分进账(整段计分声,只在开始滚数时叫一次) */
-  coin(i = 0) {
-    if (i <= 1) this.play("score");
+  coin() {
+    this.play("score", 0.6);
   }
 
   /** 上分 */
@@ -274,7 +309,7 @@ export class AudioEngine {
 
   /** 进入街机时的开场音乐 */
   startMusic() {
-    this.play("start_music");
+    this.intro = this.play("start_music", 0.45);
   }
 
   // ── 中奖歌曲 ──
